@@ -33,6 +33,8 @@ export interface OverviewViewProps {
   refreshToken: number
   /** 记录行点击 → 构建详情（M2-06） */
   onOpenBuild: (entry: BuildDetailEntry) => void
+  /** sessionId → 人类可读标题（缺省回退短 ID） */
+  sessionTitleOf?: (id?: string) => string | undefined
 }
 
 /** 默认每页条数 / 加载更多步长 */
@@ -57,12 +59,17 @@ export function shortSessionId(id?: string): string {
 }
 
 /** 记录来源：外部构建 / subagent 的父会话 / 当前主会话。 */
-export function sessionSourceLabel(record: Pick<TriggerRecord, 'source' | 'agent' | 'sessionId' | 'parentSessionId'>): string {
+export function sessionSourceLabel(
+  record: Pick<TriggerRecord, 'source' | 'agent' | 'sessionId' | 'parentSessionId'>,
+  titleOf?: (id?: string) => string | undefined,
+): string {
   if (record.source === 'external') return '外部构建'
   if (record.agent === 'subagent') {
-    return record.parentSessionId === undefined ? '子任务' : `父会话 ${shortSessionId(record.parentSessionId)}`
+    return record.parentSessionId === undefined
+      ? '子任务'
+      : `父会话 ${titleOf?.(record.parentSessionId) ?? shortSessionId(record.parentSessionId)}`
   }
-  return `会话 ${shortSessionId(record.sessionId)}`
+  return `会话 ${titleOf?.(record.sessionId) ?? shortSessionId(record.sessionId)}`
 }
 
 /** 是否 Jenkins UI 直接触发、由后台补录的外部构建。 */
@@ -309,7 +316,7 @@ function VersionChip({ record }: { record: TriggerRecord }) {
   )
 }
 
-export function OverviewView({ sessionId, visible, refreshToken, onOpenBuild }: OverviewViewProps) {
+export function OverviewView({ sessionId, visible, refreshToken, onOpenBuild, sessionTitleOf }: OverviewViewProps) {
   const [result, setResult] = useState<TriggeredListResult | null>(null)
   const [filter, setFilter] = useState<ReadonlySet<TriggerStatus>>(new Set())
   const [limit, setLimit] = useState(OVERVIEW_PAGE_SIZE)
@@ -492,6 +499,10 @@ export function OverviewView({ sessionId, visible, refreshToken, onOpenBuild }: 
                   params: r.params,
                   // 记录 id 带入详情：构建已被 Jenkins 过期清理时可就地删除这条失效记录
                   recordId: r.id,
+                  triggerSessionId: r.sessionId,
+                  parentSessionId: r.parentSessionId,
+                  agent: r.agent,
+                  source: r.source,
                 })
                 reload() // 打开构建详情强制刷新一次
               }}
@@ -520,12 +531,9 @@ export function OverviewView({ sessionId, visible, refreshToken, onOpenBuild }: 
                     {r.connection}
                   </span>
                   <VersionChip record={r} />
-                  <span
-                    className="jenkins_sessionTag"
-                    title={`sessionId: ${r.sessionId}${r.parentSessionId ? `\nparentSessionId: ${r.parentSessionId}` : ''}`}
-                  >
-                    {sessionSourceLabel(r)}
-                  </span>
+                  {r.triggerUser !== undefined && (
+                    <span className="jenkins_userTag" title={`Jenkins 触发用户：${r.triggerUser}`}>{r.triggerUser}</span>
+                  )}
                   {r.workspaceName && (
                     <span className="jenkins_wsTag" title={r.workspaceName}>{r.workspaceName}</span>
                   )}
@@ -540,6 +548,12 @@ export function OverviewView({ sessionId, visible, refreshToken, onOpenBuild }: 
                   {r.status === 'queued' && r.queueWhy && (
                     <span className="jenkins_queueWhy" title={r.queueWhy}>排队：{r.queueWhy}</span>
                   )}
+                  <span
+                    className="jenkins_sessionTag"
+                    title={`${sessionSourceLabel(r, sessionTitleOf)}\nsessionId: ${r.sessionId}${r.parentSessionId ? `\nparentSessionId: ${r.parentSessionId}` : ''}`}
+                  >
+                    {sessionSourceLabel(r, sessionTitleOf)}
+                  </span>
                 </span>
               </span>
             </div>

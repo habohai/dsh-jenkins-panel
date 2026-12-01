@@ -31,7 +31,7 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import '../jenkins.module.css'
 import { listConnections, type TreeJobNode } from '../api.js'
 import { panelStore } from './store.js'
-import { useSessionId } from './session.js'
+import { useSessionId, useSessionTitleOf } from './session.js'
 import { registerTriggerListener } from './trigger-listener.js'
 import { OverviewView } from './overview-view.js'
 import { JobsView } from './jobs-view.js'
@@ -56,6 +56,7 @@ type PanelTab = 'overview' | 'jobs'
  * 桥接组件经 apply 闭包传入（槽位框架不向正文组件传 ctx）。
  */
 export function JenkinsPanel({ ctx, visible, sessionId }: { ctx: ClientContext; visible: boolean; sessionId: string | undefined }) {
+  const sessionTitleOf = useSessionTitleOf(ctx)
   const [lastUpdated, setLastUpdated] = useState(() => new Date().toLocaleTimeString('zh-CN', { hour12: false }))
   // 视图 tab + 内容区导航（M2-03 总览 / M2-04 任务 / M2-05 任务详情 / M2-06 构建详情）
   const [tab, setTab] = useState<PanelTab>('overview')
@@ -153,6 +154,7 @@ export function JenkinsPanel({ ctx, visible, sessionId }: { ctx: ClientContext; 
               sessionId={sessionId}
               visible={visible}
               refreshToken={refreshToken}
+              sessionTitleOf={sessionTitleOf}
               onOpenBuild={(entry) => openDetailFromList({ kind: 'build', entry })}
             />
           </div>
@@ -170,6 +172,7 @@ export function JenkinsPanel({ ctx, visible, sessionId }: { ctx: ClientContext; 
               sessionId={sessionId}
               visible={visible}
               onBack={closeDetail}
+              sessionTitleOf={sessionTitleOf}
               // 失效记录就地删除后重拉总览，避免返回列表仍看到已删行
               onRecordDeleted={() => setRefreshToken((n) => n + 1)}
             />

@@ -1,6 +1,11 @@
 /** 触发后行为约束：工具描述/返回只能提示，系统提示负责让模型在触发前就知道。 */
 export const JENKINS_ASYNC_BUILD_PROMPT = [
   '## Jenkins 构建是异步的',
+  '## 主 agent 必须使用 jenkins_build_delegate',
+  '主 agent 新建构建必须调用 jenkins_build_delegate，不要直接调用 jenkins_build_trigger / jenkins_build_retry。',
+  '调用 jenkins_build_delegate 成功后，必须立即结束本轮，等待 subagent 完成通知；不要调用通用 wait、jenkins_build_wait 或 sleep。',
+  '只有 build subagent 内部才调用 jenkins_build_trigger(mode=wait) + jenkins_build_wait；用户明确要求直连且 delegate 不可用时才例外。',
+  '如果主 agent 例外直连，必须显式 mode=wait 并立即调用 jenkins_build_wait({ triggerId, ... })；不要调用通用 wait、sleep 或“等待消息”。',
   '调用 jenkins_build_trigger 或 jenkins_build_retry 成功后，构建已在后台运行。',
   '不要 sleep、不要轮询、不要写 Python/Bash 等待脚本。',
   'mode=async（或 notify=true）：立即结束当前 turn，等待插件回推开始/完成通知。',

@@ -52,7 +52,17 @@ export interface BuildDetailEntry {
   params?: Record<string, unknown>
   /** 总览触发记录 id（仅总览记录行带入；「记录失效」时可一键删除该记录） */
   recordId?: string
+  /** 触发该构建的 DSH 会话 id（总览记录行带入） */
+  triggerSessionId?: string
+  /** subagent 的直接父会话 id */
+  parentSessionId?: string
+  /** 触发执行者 */
+  agent?: 'main' | 'subagent'
+  /** 记录来源 */
+  source?: 'conversation' | 'external'
 }
+
+export type SessionTitleOf = (id?: string) => string | undefined
 
 export interface BuildDetailViewProps {
   entry: BuildDetailEntry
@@ -62,6 +72,8 @@ export interface BuildDetailViewProps {
   onBack: () => void
   /** 就地删除失效记录后回调（宿主据此触发总览重拉，避免返回后仍看到已删行） */
   onRecordDeleted?: () => void
+  /** sessionId → 人类可读标题（缺省只展示 ID） */
+  sessionTitleOf?: SessionTitleOf
 }
 
 export type BuildOp = 'retry' | 'cancel' | 'forceCancel' | 'delete'
@@ -242,6 +254,14 @@ export function buildJobLink(buildUrl?: string): string | undefined {
 }
 
 /** 构建记录失效（404）时的说明（文案不依赖任何探测结果，可在 404 当下立即渲染） */
+/** Jenkins 构建触发用户/原因：优先 UserIdCause，其次 cause shortDescription。 */
+export function buildTriggerLabel(info: BuildInfo | null): string | undefined {
+  const causes = info?.actions?.flatMap((action) => action.causes ?? []) ?? []
+  const user = causes.find((cause) => cause.userName !== undefined || cause.userId !== undefined)
+  if (user !== undefined) return user.userName ?? user.userId
+  return causes.map((cause) => cause.shortDescription).find((label): label is string => label !== undefined && label !== '')
+}
+
 export interface GoneBuildInfo {
   jobName: string
   buildNumber?: number
@@ -299,7 +319,7 @@ export function GoneNotice({ info, onDelete, busy }: GoneNoticeProps) {
   )
 }
 
-export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDeleted }: BuildDetailViewProps) {
+export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDeleted, sessionTitleOf }: BuildDetailViewProps) {
   const { connection, jobName, buildNumber, displayName, recordId } = entry
   const [info, setInfo] = useState<BuildInfo | null>(null)
   /** Jenkins server clock - browser clock; live elapsed must not trust the browser clock. */
@@ -530,7 +550,6 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
   return (
     <div data-dsh-jenkins-panel-build-detail="">
       <div className="jenkins_buildHeaderRow">
-        <div className="jenkins_back" onClick={onBack}>‹ 返回</div>
         <div className="jenkins_buildTitle">
           <span>{displayName ?? jobName}</span>
           {connection && (
@@ -547,6 +566,7 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
             title={`构建状态：${buildStatusDotTitle({ building, queued, result })}`}
           />
         </div>
+        <div className="jenkins_back" onClick={onBack}>‹ 返回</div>
       </div>
       <div className="jenkins_detailHead">
         <div className="jenkins_detailTop">
@@ -590,6 +610,44 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
             )}
           </div>
         </div>
+        {(entry.triggerSessionId || entry.source === 'external') && (
+          <div className="jenkins_detailOrigin" data-dsh-jenkins-panel-origin="">
+            <div className="jenkins_originRow">
+              <span className="jenkins_originKey">触发来源</span>
+              <span className="jenkins_originValue">
+                {entry.source === 'external' ? '外部构建' : entry.agent === 'subagent' ? '子任务' : '主会话'}
+              </span>
+            </div>
+            <div className="jenkins_originRow">
+              <span className="jenkins_originKey">触发用户</span>
+              <span className="jenkins_originValue">{buildTriggerLabel(info) ?? '未记录'}</span>
+            </div>
+            {entry.triggerSessionId && (
+              <>
+                <div className="jenkins_originRow">
+                  <span className="jenkins_originKey">会话</span>
+                  <span className="jenkins_originValue">{sessionTitleOf?.(entry.triggerSessionId) ?? '未命名会话'}</span>
+                </div>
+                <div className="jenkins_originRow">
+                  <span className="jenkins_originKey">会话 ID</span>
+                  <code className="jenkins_originValue jenkins_originId">{entry.triggerSessionId}</code>
+                </div>
+              </>
+            )}
+            {entry.parentSessionId && (
+              <>
+                <div className="jenkins_originRow">
+                  <span className="jenkins_originKey">父会话</span>
+                  <span className="jenkins_originValue">{sessionTitleOf?.(entry.parentSessionId) ?? '未命名会话'}</span>
+                </div>
+                <div className="jenkins_originRow">
+                  <span className="jenkins_originKey">父会话 ID</span>
+                  <code className="jenkins_originValue jenkins_originId">{entry.parentSessionId}</code>
+                </div>
+              </>
+            )}
+          </div>
+        )}
         {paramList.length > 0 && (
           <div className="jenkins_params">
             <div className="jenkins_paramsTitle">构建参数</div>

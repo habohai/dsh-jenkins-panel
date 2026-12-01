@@ -402,10 +402,11 @@ describe('jenkins_build_delegate', () => {
       expect.anything(),
       expect.any(AbortSignal),
     )
-    expect(value).toEqual({
+    expect(value).toMatchObject({
       subagent: 'build-1',
       childId: 'child-1',
       nextAction: 'end_turn_wait_for_subagent_result',
+      notice: expect.stringContaining('立即结束本轮'),
     })
   })
 })

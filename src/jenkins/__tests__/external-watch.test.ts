@@ -70,4 +70,35 @@ describe('外部构建补录', () => {
     })
     expect((await watch.scan())).toBe(0)
   })
+
+  it('building 且已超过 grace 的外部构建补录为 running', async () => {
+    const records: TriggerRecord[] = [conversationRecord()]
+    const recordTrigger = vi.fn(async (input: Partial<TriggerRecord>) => {
+      const record = {
+        id: `ext-${input.buildNumber}`,
+        connection: input.connection ?? 'ai-dx',
+        jobName: input.jobName ?? 'ai-dx',
+        displayName: 'ai-dx',
+        params: input.params ?? {},
+        sessionId: EXTERNAL_SESSION_ID,
+        status: 'queued',
+        triggeredAt: Date.now(),
+        ...input,
+      } as TriggerRecord
+      records.push(record)
+      return record
+    })
+    const registry = { all: records, recordTrigger, save: vi.fn(async () => {}) } as unknown as TriggerRegistry
+    const getAllBuildsForJob = vi.fn(async () => [
+      { number: 12, url: 'u12', building: true, result: null, timestamp: Date.now() - 120_000 },
+    ])
+    const watch = createExternalWatch({
+      registry,
+      getClient: async () => ({ getAllBuildsForJob, getBuildInfo: vi.fn(async () => ({ actions: [{ causes: [{ userName: '梁印', userId: 'liangyin' }] }] })) } as never),
+      intervalMs: 60_000,
+      logger: () => {},
+    })
+    expect(await watch.scan()).toBe(1)
+    expect(records.find((r) => r.buildNumber === 12)).toMatchObject({ source: 'external', status: 'running', triggerUser: '梁印' })
+  })
 })

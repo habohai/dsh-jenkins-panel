@@ -30,6 +30,7 @@ import { mkdir, open, readFile, rename } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 import type { JenkinsClient } from './client.js'
+import { triggerUserOf } from './cause.js'
 import { redactParams } from './params.js'
 import type { BuildResult } from './types.js'
 
@@ -64,6 +65,10 @@ export interface TriggerRecord {
   /** 工作区名快照（触发时；展示时优先实时名，作为兜底） */
   workspaceName?: string
   source: 'conversation' | 'external'
+  /** Jenkins 触发用户/原因（由 build actions[].causes 补全；展示用） */
+  triggerUser?: string
+  /** 本次回填是否已尝试（避免无 cause 的记录反复请求） */
+  metaResolved?: boolean
   /** Jenkins 原始 result（最近一次状态刷新所见；UNSTABLE 区分与失败自动分析的触发依据） */
   rawResult?: BuildResult
   /** 失败自动分析推送状态（failure-analysis.ts 维护；undefined = 旧记录，视为 not_analyzed） */
@@ -598,6 +603,11 @@ export class TriggerRegistry {
       if (!buildNumber) return // 仍未派发/不可裁决：保持 queued
     }
     const info = await client.getBuildStatus(record.jobName, buildNumber)
+    const triggerUser = triggerUserOf(info)
+    if (triggerUser !== undefined && triggerUser !== record.triggerUser) {
+      record.triggerUser = triggerUser
+      this.dirty = true
+    }
     const next = mapBuildResult(info.result, info.building)
     const prev = record.status
     if (record.status !== next || (buildNumber && buildNumber !== record.buildNumber)) {

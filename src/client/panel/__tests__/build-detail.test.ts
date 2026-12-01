@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { artifactDownloadUrl } from '../../api.js'
 import {
   buildJobLink,
+  buildTriggerLabel,
   buildElapsedMs,
   buildStatusDotClass,
   buildStatusDotTitle,
@@ -268,5 +269,14 @@ describe('stageStatusClass（构建阶段状态样式）', () => {
     expect(stageStatusClass('ABORTED')).toBe('jenkins_stageAborted')
     expect(stageStatusClass('PAUSED')).toBe('jenkins_stagePaused')
     expect(stageStatusClass('SKIPPED')).toBe('jenkins_stageSkip')
+  })
+})
+
+
+describe('buildTriggerLabel（Jenkins 触发用户）', () => {
+  it('prefers UserIdCause, falls back to cause description', () => {
+    expect(buildTriggerLabel({ number: 1, url: 'u', actions: [{ causes: [{ _class: 'hudson.model.Cause$UserIdCause', userId: 'u1', userName: '张三' }] }] })).toBe('张三')
+    expect(buildTriggerLabel({ number: 1, url: 'u', actions: [{ causes: [{ _class: 'hudson.model.Cause$TimerTriggerCause', shortDescription: 'Started by timer' }] }] })).toBe('Started by timer')
+    expect(buildTriggerLabel({ number: 1, url: 'u' })).toBeUndefined()
   })
 })

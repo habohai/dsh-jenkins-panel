@@ -19,7 +19,7 @@ const VALID_CONFIG: ConfigShape = {
     { name: 'test-env_1', url: 'https://test.example.com', username: 'ci', timeout: 30_000 },
   ],
   panel: { defaultWidth: 560 },
-  registry: { maxPerSession: 200, ttlDays: 30, pollIntervalMs: 5_000, trackExternal: true, externalScanIntervalMs: 60_000 },
+  registry: { maxPerSession: 200, ttlDays: 30, pollIntervalMs: 5_000, trackExternal: true, externalScanIntervalMs: 30_000 },
   analysis: { enabled: true, tailLines: 100 },
   notifications: { enabled: true, onSuccess: true, onFailure: false, onAborted: false, onStarted: true, startedThresholdMs: 30_000, debounceMs: 2_000 },
 }

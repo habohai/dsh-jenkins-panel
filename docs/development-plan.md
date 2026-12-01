@@ -26,7 +26,7 @@
 
 ```text
 lint / typecheck / test / build 通过
-499 tests
+502 tests
 ```
 
 ## P0 / P1（已完成）
@@ -46,7 +46,7 @@ lint / typecheck / test / build 通过
 - subagent 构建模式与 wait；
 - trigger 的 `mode=async|wait|fire` 与 `analyze` 开关；
 - 通知离线 pending + 限次重试；
-- 面板默认当前会话 + 直接 subagent；有在途构建时每 5s 强制刷新 Jenkins；真实来源短 ID、外部/subagent 标识；
+- 面板默认当前会话 + 直接 subagent；有在途构建时每 5s 强制刷新 Jenkins；真实来源标题/ID、外部/subagent 标识；
 - 参数入口脱敏。
 
 ## P2（未实现）
@@ -71,7 +71,7 @@ lint / typecheck / test / build 通过
 ## 其他已知缺口
 
 - Jenkins CSRF crumb 已支持 403 自动重试（带 crumb + session cookie）；
-- **外部构建补录**：插件用过的 Job 会补录 Jenkins UI 新构建；已有记录跳过，构建结束 90 秒后才补录；从未被插件使用的 Job 不补录；
+- **外部构建补录**：插件用过的 Job 会补录 Jenkins UI 新构建；已有记录/queueId 跳过，构建开始 15 秒后补录；从未被插件使用的 Job 不补录；
 - **多实例 registry 覆盖**：同一 profile 多实例同时写 registry.json 会互相覆盖，尚无文件锁/单写者模式；
 - **失败摘要不落通知**：只给 `failureStage`，日志由模型调用 `jenkins_build_log`；
 - **插件 host 日志无模型工具**：模型可读 Jenkins 构建日志，但读不到插件内部 host 日志；

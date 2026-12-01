@@ -160,7 +160,6 @@ export function JobDetailView({ entry, sessionId, visible: _visible, onOpenBuild
   return (
     <div data-dsh-jenkins-panel-job-detail="">
       <div className="jenkins_buildHeaderRow">
-        <div className="jenkins_back" onClick={onBack}>‹ 返回任务列表</div>
         <div className="jenkins_buildTitle">
           <span>{displayName ?? info?.name ?? jobName}</span>
           {connection && (
@@ -171,6 +170,7 @@ export function JobDetailView({ entry, sessionId, visible: _visible, onOpenBuild
           )}
           {statusClass && <span className={`jenkins_st ${statusClass}`} style={{ marginLeft: 8 }} />}
         </div>
+        <div className="jenkins_back" onClick={onBack}>‹ 返回任务列表</div>
       </div>
       <div className="jenkins_detailHead">
         <div className="jenkins_detailSub">

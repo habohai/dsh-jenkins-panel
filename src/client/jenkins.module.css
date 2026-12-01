@@ -789,10 +789,12 @@ body[data-ds-dark-theme] {
 
 .jenkins_buildHeaderRow .jenkins_back {
   margin-bottom: 0; /* 与标题同行，去掉自身下边距 */
+  margin-left: auto; /* 靠右：全屏时不需要跨越整列到最左边 */
   flex: 0 0 auto;
 }
 
 .jenkins_buildTitle {
+  flex: 1 1 auto; /* 占据剩余宽度：超长标题在本列内省略，不把「返回」挤出可视区 */
   font-size: 16px;
   font-weight: 600;
   min-width: 0;
@@ -1339,11 +1341,61 @@ body[data-ds-dark-theme] {
   font-size: 11px;
 }
 
+.jenkins_userTag {
+  flex: none;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsh-text-3);
+  font-size: 10px;
+}
+
 .jenkins_sessionTag {
   flex: none;
+  margin-left: auto;
   color: var(--dsw-text-3);
   font-size: 10px;
   white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jenkins_detailOrigin {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 7px;
+  padding: 7px 9px;
+  border: 1px solid var(--dsh-border);
+  border-radius: 7px;
+  background: var(--dsh-bg-subtle, transparent);
+  font-size: 11px;
+}
+
+.jenkins_originRow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.jenkins_originKey {
+  flex: none;
+  color: var(--dsh-text-3);
+}
+
+.jenkins_originValue {
+  color: var(--dsh-text);
+  min-width: 0;
+}
+
+.jenkins_originId {
+  font-family: var(--dsh-font-mono, monospace);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .jenkins_queueWhy {

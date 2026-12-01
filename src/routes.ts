@@ -17,8 +17,10 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import { JenkinsApiError, JenkinsClient } from './jenkins/client.js'
 import type { ConnectionRegistry, ConnectionSummary, JenkinsConnectionMeta } from './jenkins/connection.js'
 import type { SavedSettings } from './jenkins/settings.js'
-import type { TriggerRegistry, TriggerStatus } from './jenkins/registry.js'
+import type { TriggerRecord, TriggerRegistry, TriggerStatus } from './jenkins/registry.js'
 import { UNKNOWN_WORKSPACE_ID } from './jenkins/registry.js'
+import { buildParamsOf } from './jenkins/external-watch.js'
+import { triggerUserOf } from './jenkins/cause.js'
 import type { BuildResult } from './jenkins/types.js'
 import { resolveJobPath } from './tools/shared.js'
 
@@ -142,6 +144,10 @@ function dispatch(method: string, body: RouteBody, deps: JenkinsRoutesDeps): Pro
           limit: asInt(body.limit),
           offset: asInt(body.offset),
         })
+        // 显示兜底：历史/外部记录缺 triggerUser / 构建参数时补一次。
+        // 必须在响应之后异步执行：早期版本同步等待，旧构建已被 Jenkins 清理（404）时
+        // 每次刷新都要重试 10 次请求，列表被拖慢，表现为「连接问题」。
+        void enrichTriggerMeta(deps, result.records).catch(() => {})
         // 每条记录带「工作区显示名」：实时名优先（改名联动）→ 触发时快照兜底 → 未知工作区
         const records = result.records.map((r) => ({
           ...r,
@@ -235,6 +241,38 @@ async function resolveTestClient(body: RouteBody, deps: JenkinsRoutesDeps): Prom
   const username = typeof body.username === 'string' && body.username ? body.username : undefined
   const timeout = typeof body.timeout === 'number' && body.timeout > 0 ? body.timeout : 30_000
   return new JenkinsClient({ url, username, token, timeout })
+}
+
+/** 单轮最多回填条数（后台执行，不阻塞列表响应） */
+const META_ENRICH_BATCH = 10
+
+/**
+ * 回填记录缺失的 Jenkins 触发用户 / 外部构建参数（不阻塞列表）。
+ * 失败（如构建已被 Jenkins 清理而 404）同样标记 metaResolved，避免每轮重复请求。
+ */
+async function enrichTriggerMeta(deps: JenkinsRoutesDeps, records: readonly TriggerRecord[]): Promise<void> {
+  const pending = records
+    .filter((record) => record.metaResolved !== true && record.buildNumber !== undefined && record.buildNumber > 0)
+    .slice(0, META_ENRICH_BATCH)
+  if (pending.length === 0) return
+  let changed = false
+  for (const record of pending) {
+    record.metaResolved = true
+    changed = true
+    try {
+      const client = await deps.getClient(record.connection)
+      const details = await client.getBuildInfo(record.jobName, record.buildNumber as number)
+      const user = triggerUserOf(details)
+      if (user !== undefined && record.triggerUser !== user) record.triggerUser = user
+      if (record.source === 'external' && Object.keys(record.params).length === 0) {
+        const params = buildParamsOf(details)
+        if (Object.keys(params).length > 0) record.params = params
+      }
+    } catch {
+      // 构建已被清理/连接瞬时失败：保持旧字段，但不再每轮重试
+    }
+  }
+  if (changed) deps.triggerRegistry.save().catch(() => {})
 }
 
 async function connTest(body: RouteBody, deps: JenkinsRoutesDeps): Promise<{ ok: boolean; message: string }> {

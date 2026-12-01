@@ -14,7 +14,7 @@
 - **右侧栏面板（client 半）**：接入 dsh 官方右侧栏，含总览（默认当前会话及其直接 subagent 的构建记录；可切换全部会话；状态过滤实时刷新）、任务（多连接切换 + 多层级折叠树 + 搜索）、构建详情（日志 tail/分段/自动跟随、产物下载、工作空间清理、取消 / 强制终止）。
 - **失败自动分析**：对话触发的构建失败（FAILURE）后，自动向触发会话回推一条分析任务书，由会话内 AI 只读排查日志并输出结构化失败总结（结论 / 关键报错 / 可能原因 / 修复建议）。可在配置中关闭。
 - **构建完成主动通知**：插件触发的构建成功后默认主动回推触发会话一条短通知（任务、应用、版本、耗时、链接），模型可直接结束 turn，无需 sleep/轮询；`notify=false` 可对单次触发关闭。失败默认仍走自动分析，避免重复唤醒。
-- **外部构建补录**：插件会扫描已经用过的 Job，把 Jenkins UI 直接触发的新构建以「外部」记录补入总览；已有记录跳过，构建结束 90 秒后才补录，避免与 delegate/trigger 竞态。不通知、不自动分析。
+- **外部构建补录**：插件会扫描已经用过的 Job，把 Jenkins UI 直接触发的新构建以「外部」记录补入总览；已有记录/queueId 跳过；构建开始 15 秒后补录（在途显示为构建中），避免与 delegate/trigger 竞态。不通知、不自动分析。
 - **自动 build subagent**：`jenkins_build_delegate` 直接创建独立 subagent，子 agent 内完成 `trigger(mode=wait) → wait → 失败日志分析`，主 agent 只收摘要。
 - **构建等待**：`jenkins_build_wait` 事件驱动等待终态，不轮询、不消耗模型等待 token；优先按 `triggerId` 等待，也可按 `jobName + buildNumber` 等手动构建。
 - **触发元信息**：`jenkins_build_trigger` / `jenkins_build_retry` 立即返回 `triggerId`、`queueId`、`queueUrl`、`jobName`、`status` 和脱敏后的参数，模型不再为了拿构建链接而轮询。
@@ -51,7 +51,7 @@ npm install github:developerdh/dsh-jenkins-panel
 | `registry.ttlDays` | `30` | 触发记录保留天数 |
 | `registry.pollIntervalMs` | `5000` | 在途构建状态轮询间隔 |
 | `registry.trackExternal` | `true` | 补录 Jenkins UI 直接触发的外部构建 |
-| `registry.externalScanIntervalMs` | `60000` | 外部构建扫描间隔 |
+| `registry.externalScanIntervalMs` | `30000` | 外部构建扫描间隔 |
 | `analysis.enabled` | `true` | 构建失败自动分析总开关（含常驻轮询） |
 | `analysis.tailLines` | `100` | 分析任务书建议的首拉日志行数 |
 | `notifications.enabled` | `true` | 构建完成主动通知总开关 |
@@ -111,8 +111,10 @@ POST 遇 403 时会自动尝试 Jenkins CSRF crumb 并以同一 session cookie �
 - subagent 在 `wait` 期间不会提前结束，主 agent 不会提前收到“子任务完成”；
 - 面板会优先从 subagent 的父会话解析工作区，失败时再从触发记录反推，避免子会话显示“未归属工作区 / 全部工作区”；
 - 总览默认只显示当前 DSH 会话及其直接 subagent 的构建；
-- 记录显示真实来源：主会话短 ID、subagent 的父会话短 ID、外部构建；
+- 详情和总览列表显示 Jenkins 构建触发用户（`actions[].causes` 的 `UserIdCause`，无用户时回退 cause 描述）；外部构建显示 Jenkins UI 用户及其构建参数（含分支），插件构建通常显示连接 Token 对应用户；
+- 记录显示真实来源：主会话标题、subagent 的父会话标题（缺省回退短 ID）和完整会话 ID；外部构建单独标识；
 - subagent 列表标签包含应用/分支；
+- 主 agent 新建构建默认必须使用 `jenkins_build_delegate`；例外直连时必须 `mode=wait` 并调用 `jenkins_build_wait(triggerId)`，禁止通用 wait/sleep。
 - 构建完成时由 registry 终态事件立即唤醒 wait；
 - `mode=wait` 自动关闭完成通知与失败自动分析，避免重复唤醒；
 - 默认最多等 30 分钟，超时返回 `timeout`，可再次 wait。

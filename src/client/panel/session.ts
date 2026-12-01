@@ -16,7 +16,7 @@
  * 本 hook 只做「mounted 快照 → 当前会话 id」的 React 绑定，不触碰 store；会话切换后的
  * store 联动由调用方 effect 承担（单一写点）。
  */
-import { useSyncExternalStore } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 
 /** 读当前会话 id（无 sidebarRight 服务 / 屏幕上无会话 → undefined） */
@@ -25,4 +25,23 @@ export function useSessionId(ctx: ClientContext): string | undefined {
   const subscribe = (onChange: () => void) => (mounted ? mounted.subscribe(onChange) : () => {})
   const getSnapshot = () => (mounted ? mounted.getSnapshot() : undefined)
   return useSyncExternalStore(subscribe, getSnapshot)
+}
+
+
+/**
+ * 会话 ID → 人类可读标题（0.2.x `ctx.sessions.list.byId.displayTitle`）。
+ * 面板只读快照；subagent 父会话标题若未出现在列表，调用方回退短 ID。
+ */
+const EMPTY_SESSION_LIST = { ids: [] as string[], byId: {} as Record<string, { title?: string; displayTitle?: string }> }
+
+export function useSessionTitleOf(ctx: ClientContext): (id?: string) => string | undefined {
+  const list = ctx.sessions?.list
+  const subscribe = (onChange: () => void) => (list ? list.subscribe(onChange) : () => {})
+  const getSnapshot = () => (list ? list.getSnapshot() : EMPTY_SESSION_LIST)
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot)
+  return useCallback((id?: string) => {
+    if (id === undefined || id === '') return undefined
+    const entry = snapshot.byId?.[id]
+    return entry?.displayTitle ?? entry?.title
+  }, [snapshot])
 }

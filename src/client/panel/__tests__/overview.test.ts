@@ -154,7 +154,9 @@ describe('sessionSourceLabel（记录来源）', () => {
   it('distinguishes external, subagent parent, and main session', () => {
     expect(sessionSourceLabel({ source: 'external', sessionId: 'x' })).toBe('外部构建')
     expect(sessionSourceLabel({ source: 'conversation', agent: 'subagent', sessionId: 'child', parentSessionId: 'abcdef123456' })).toBe('父会话 abcdef12')
+    expect(sessionSourceLabel({ source: 'conversation', agent: 'subagent', sessionId: 'child', parentSessionId: 'abcdef123456' }, (id) => id === 'abcdef123456' ? '大模型训练重构' : undefined)).toBe('父会话 大模型训练重构')
     expect(sessionSourceLabel({ source: 'conversation', agent: 'main', sessionId: 'main123456' })).toBe('会话 main1234')
+    expect(sessionSourceLabel({ source: 'conversation', agent: 'main', sessionId: 'main123456' }, () => '训练重构')).toBe('会话 训练重构')
     expect(shortSessionId(undefined)).toBe('—')
   })
 })

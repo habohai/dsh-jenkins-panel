@@ -80,8 +80,19 @@ interface SidebarRightFace {
 }
 
 /** 会话列表面（`ctx.sessions.list`，0.2.0 SessionListState 的必要子集：无 `current`） */
+interface SessionListEntryLike {
+  /** DSH 持久化标题（可能缺省） */
+  readonly title?: string
+  /** 人类可读标题：持久化标题 → 项目目录名 → sessionId */
+  readonly displayTitle?: string
+}
+
 interface SessionsListFace {
-  getSnapshot: () => { readonly ids: readonly string[] }
+  getSnapshot: () => {
+    readonly ids: readonly string[]
+    /** 0.2.x 实际快照含 byId；本地类型面保留可选，兼容测试/旧宿主 */
+    readonly byId?: Readonly<Record<string, SessionListEntryLike>>
+  }
   subscribe: (fn: () => void) => () => void
 }
 

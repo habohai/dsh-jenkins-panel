@@ -140,7 +140,7 @@ export function defineBuildTools(deps: JenkinsToolsDeps): ToolDefinition[] {
   return [
     defineTool({
       name: 'jenkins_build_delegate',
-      description: '把一次 Jenkins 构建交给独立 subagent：主 agent 只创建子 agent，子 agent 内部调用 trigger(mode=wait) + wait + 失败日志分析，构建上下文不污染主会话。需要 subagent 服务已接线。',
+      description: '主 agent 新建 Jenkins 构建的默认且首选入口：交给独立 subagent，子 agent 内部 trigger(mode=wait) + wait + 失败日志分析，构建上下文不污染主会话。调用成功后必须立即结束本轮，等待 subagent 完成通知，不要调用 wait/jenkins_build_wait/sleep。需要 subagent 服务已接线。',
       parameters: {
         connection: { type: 'string', description: '连接名（缺省走默认连接）' },
         jobName: { type: 'string', description: '任务名或路径（多候选时由子 agent 停下询问）', required: true },
@@ -152,20 +152,26 @@ export function defineBuildTools(deps: JenkinsToolsDeps): ToolDefinition[] {
         if (deps.startBuildSubagent === undefined) throw new Error('subagent 服务未接线，无法创建 build subagent')
         if (exec.agent === undefined) throw new Error('当前工具调用没有 agent，无法创建 subagent')
         if (typeof args.jobName !== 'string' || args.jobName === '') throw new Error('需要 jobName')
+        ensureAsyncBuildPrompt(exec.agent)
         const child = await deps.startBuildSubagent({
           connection: args.connection,
           jobName: args.jobName,
           parameters: args.parameters,
           name: args.name,
         }, exec.agent, exec.signal)
-        return asJson({ subagent: child.name, childId: child.childId, nextAction: 'end_turn_wait_for_subagent_result' })
+        return asJson({
+          subagent: child.name,
+          childId: child.childId,
+          nextAction: 'end_turn_wait_for_subagent_result',
+          notice: 'subagent 已创建。请立即结束本轮，等待 subagent 完成通知；不要调用通用 wait、jenkins_build_wait 或 sleep。',
+        })
       },
     }),
 
     defineTool({
       name: 'jenkins_build_trigger',
       description:
-        '触发Jenkins任务构建。内部顺序：解析名称 → 现拉参数 → 校验/合并 → 触发；成功后写入触发记录。**恒不等待**，立即返回。触发后请直接结束本轮：禁止 sleep、禁止轮询等待构建号/URL；插件会在构建开始（排队超过 30s）和完成时主动向当前会话回推通知（notify=false 可关闭）。需要上下文隔离时优先用 jenkins_build_delegate 创建 build subagent；子 agent 内使用 mode=wait + jenkins_build_wait。',
+        '触发Jenkins任务构建。**主 agent 不应直接调用**：新建构建请用 jenkins_build_delegate；只有 build subagent 内部使用 mode=wait + jenkins_build_wait。直连触发后必须用 jenkins_build_wait({triggerId}) 等待，禁止通用 wait/sleep/轮询。内部顺序：解析名称 → 现拉参数 → 校验/合并 → 触发；成功后写入触发记录。恒不等待、立即返回。',
       parameters: {
         connection: { type: 'string', description: '连接名（缺省走默认连接）' },
         jobName: { type: 'string', description: '任务名或路径（多候选时停下询问）', required: true },
@@ -198,7 +204,6 @@ export function defineBuildTools(deps: JenkinsToolsDeps): ToolDefinition[] {
           analyze,
         })
         ensureAsyncBuildPrompt(exec.agent)
-        ensureAsyncBuildPrompt(exec.agent)
         return asJson({
           ...(record === undefined ? {} : { triggerId: record.id }),
           ...(queueId === undefined ? {} : { queueId }),
@@ -212,7 +217,12 @@ export function defineBuildTools(deps: JenkinsToolsDeps): ToolDefinition[] {
           nextAction: mode === 'fire'
             ? NEXT_ACTION_FIRE_AND_FORGET
             : notify ? NEXT_ACTION_WAIT_NOTIFICATION : NEXT_ACTION_NO_NOTIFICATION,
-          notice: triggerNotice(notify, mode === 'fire'),
+          ...(record !== undefined && !notify && mode !== 'fire'
+            ? { wait: { tool: 'jenkins_build_wait', arguments: { triggerId: record.id, timeoutMs: 1_800_000 } } }
+            : {}),
+          notice: notify
+            ? triggerNotice(true)
+            : '构建已异步触发；请立即调用 jenkins_build_wait({ triggerId }) 等待终态，不要使用通用 wait/sleep。',
         })
       },
     }),
@@ -396,7 +406,12 @@ export function defineBuildTools(deps: JenkinsToolsDeps): ToolDefinition[] {
           nextAction: mode === 'fire'
             ? NEXT_ACTION_FIRE_AND_FORGET
             : notify ? NEXT_ACTION_WAIT_NOTIFICATION : NEXT_ACTION_NO_NOTIFICATION,
-          notice: triggerNotice(notify, mode === 'fire'),
+          ...(record !== undefined && !notify && mode !== 'fire'
+            ? { wait: { tool: 'jenkins_build_wait', arguments: { triggerId: record.id, timeoutMs: 1_800_000 } } }
+            : {}),
+          notice: notify
+            ? triggerNotice(true)
+            : '构建已异步触发；请立即调用 jenkins_build_wait({ triggerId }) 等待终态，不要使用通用 wait/sleep。',
         })
       },
     }),

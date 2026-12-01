@@ -69,6 +69,22 @@ export interface JobProperty {
 }
 
 /** 构建信息（number/url 必有；其余字段由 Jenkins 返回与否决定） */
+/** Jenkins action/cause（构建 API 的 actions[].causes；字段按 Jenkins 常见 cause 形状） */
+export interface JenkinsCause {
+  _class?: string
+  shortDescription?: string
+  userId?: string
+  userName?: string
+  upstreamProject?: string
+  upstreamBuild?: number
+}
+
+export interface JenkinsAction {
+  _class?: string
+  causes?: JenkinsCause[]
+  parameters?: Array<{ name?: string; value?: unknown }>
+}
+
 export interface BuildInfo {
   number: number
   url: string
@@ -83,6 +99,9 @@ export interface BuildInfo {
   serverTime?: number
   result?: BuildResult
   builtOn?: string
+  actions?: JenkinsAction[]
+  /** 排队项 id（build.status 原始字段；用于和触发记录去重） */
+  queueId?: number
 }
 
 /** 构建阶段（Pipeline wfapi/describe；Freestyle 无阶段） */
