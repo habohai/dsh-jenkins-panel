@@ -131,6 +131,12 @@ export function WorkspaceView({ connection, jobName, queued, sessionId, errorNot
         </div>
       )}
       {message && <div className="jenkins_opMessage">{message}</div>}
+      {info.workspacePath === undefined && (
+        <div className="jenkins_note">
+          未获取到工作空间路径：流水线任务使用 Kubernetes/临时 agent 时，工作空间在 Pod 内，
+          Jenkins 控制器不暴露 <code>/ws</code>，因此这里显示「—」属于正常现象。
+        </div>
+      )}
       <div className="jenkins_note">清理需 dry-run 预览 + 二次确认后执行。</div>
     </div>
   )

@@ -58,7 +58,11 @@ export function ArtifactsView({ connection, jobName, buildNumber, queued, sessio
     return <div className="jenkins_empty jenkins_loading">加载产物…</div>
   }
   if (artifacts.length === 0) {
-    return <div className="jenkins_empty">该构建无产物</div>
+    return (
+      <div className="jenkins_empty">
+        该构建没有归档产物。部署类流水线通常只推送镜像、不归档文件，所以这里为空是正常的。
+      </div>
+    )
   }
 
   return (
