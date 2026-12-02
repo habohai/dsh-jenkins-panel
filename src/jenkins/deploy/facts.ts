@@ -51,6 +51,8 @@ export interface DeployFactsDeps {
   targets: readonly DeployTargetConfig[]
   kubectl: KubectlRunner
   git: GitRunner
+  /** 配置里的默认 kube context（目标未配 kubeContext 时使用） */
+  defaultContext?: string
   now?: () => number
 }
 
@@ -225,8 +227,17 @@ export async function collectDeployFacts(deps: DeployFactsDeps, input: DeployFac
   const window = buildWindowOf(info, deps.now?.() ?? Date.now())
   const targets: DeployTargetFacts[] = []
   for (const config of matched) {
+    const resolved = await resolveContext(deps, config, warnings)
     for (const target of config.targets) {
-      targets.push(await factsOfTarget(deps, config, target, { pipelineCommit, buildBranch: branch, window }, warnings))
+      targets.push(
+        await factsOfTarget(
+          deps,
+          config,
+          target,
+          { pipelineCommit, buildBranch: branch, window, contextName: resolved.name, contextBlocked: resolved.blocked },
+          warnings,
+        ),
+      )
     }
   }
   // 应用 commit：优先取「确认是本次构建部署」的目标，其次任一带 commit 的目标
@@ -258,6 +269,33 @@ export async function collectDeployFacts(deps: DeployFactsDeps, input: DeployFac
 }
 
 /** 单个目标的部署事实（kubectl 失败也返回条目 + 告警，便于面板定位是哪个目标） */
+/**
+ * 解析该组目标要查询的 kube context（集群）：
+ * 1. 目标上显式 `kubeContext` 优先；
+ * 2. 否则用 `kubectl.context` 默认值；
+ * 3. 都没有 → 按宿主机 current-context 查询，并给**显式 warning**（可能查错集群）；
+ * 4. 显式 context 必须存在于 kubeconfig，否则只告警不查询（绝不静默回退）。
+ */
+async function resolveContext(
+  deps: DeployFactsDeps,
+  config: DeployTargetConfig,
+  warnings: string[],
+): Promise<{ name: string | null; blocked: boolean }> {
+  const explicit = config.kubeContext?.trim() ?? ''
+  const name = explicit !== '' ? explicit : (deps.defaultContext ?? '')
+  if (name === '') {
+    warnings.push('未配置 kubeContext：按宿主机 current-context 查询，可能与预期集群不符（建议显式配置）')
+    return { name: null, blocked: false }
+  }
+  const check = await deps.kubectl.ensureContext(name)
+  if (!check.ok) {
+    warnings.push(`kube context ${name} 不可用：${check.message}`)
+    // 显式指定却不存在：不查询、不回退（否则会把别的集群的事实当成这个集群的）
+    return { name, blocked: true }
+  }
+  return { name, blocked: false }
+}
+
 /** 构建时间窗口（用于 tag 时间比对）；缺时间戳时返回 undefined（无法判定） */
 export function buildWindowOf(
   info: { timestamp?: number; duration?: number; building?: boolean },
@@ -276,12 +314,16 @@ async function factsOfTarget(
     pipelineCommit: string | null
     buildBranch: string | null
     window: { start: number; end: number } | undefined
+    contextName: string | null
+    contextBlocked: boolean
   },
   warnings: string[],
 ): Promise<DeployTargetFacts> {
   const connection = config.connection ?? ''
+  const contextName = context.contextName
   const empty: DeployTargetFacts = {
     connection,
+    cluster: contextName ?? null,
     namespace: target.namespace,
     deployment: target.deployment,
     ...(target.container === undefined ? {} : { container: target.container }),
@@ -296,7 +338,9 @@ async function factsOfTarget(
     isCurrentEvidence: 'none',
   }
 
-  const deployResult = await deps.kubectl.getDeploy(target.namespace, target.deployment)
+  if (context.contextBlocked) return empty
+  const kubeTarget = contextName === null ? undefined : { context: contextName }
+  const deployResult = await deps.kubectl.getDeploy(target.namespace, target.deployment, kubeTarget)
   if (!deployResult.ok) {
     warnings.push(`目标 ${target.namespace}/${target.deployment}：${deployResult.message}`)
     return empty
@@ -321,7 +365,7 @@ async function factsOfTarget(
   if (selector === undefined) {
     warnings.push(`目标 ${target.namespace}/${target.deployment}：Deployment 没有 selector，跳过 Pod 汇总`)
   } else {
-    const podsResult = await deps.kubectl.getPods(target.namespace, selector)
+    const podsResult = await deps.kubectl.getPods(target.namespace, selector, kubeTarget)
     if (!podsResult.ok) {
       warnings.push(`目标 ${target.namespace}/${target.deployment} 的 Pod 列表：${podsResult.message}`)
     } else {

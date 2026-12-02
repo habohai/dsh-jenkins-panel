@@ -28,6 +28,7 @@ function kubectl(): KubectlRunner {
     }))),
     getPods: vi.fn(async () => ok(JSON.stringify({ items: [] }))),
     rolloutStatus: vi.fn(async () => ok('')),
+    ensureContext: vi.fn(async () => ({ ok: true as const, stdout: 'ai-dx' })),
   }
 }
 

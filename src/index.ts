@@ -25,6 +25,7 @@ import {
   saveSettings,
   settingsFile,
   writeConnectionsToConfig,
+  writeDeployConfigToConfig,
   type ConfigEditorFace,
 } from './jenkins/settings.js'
 
@@ -144,6 +145,7 @@ export const Config: Schema<ConfigShape> = Schema.object({
       jobName: Schema.string().required(),
       appNameParam: Schema.string().default('app_name'),
       matches: Schema.object({ appName: Schema.string() }),
+      kubeContext: Schema.string(),
       targets: Schema.array(
         Schema.object({
           namespace: Schema.string().required(),
@@ -159,6 +161,7 @@ export const Config: Schema<ConfigShape> = Schema.object({
     binary: Schema.string().default('kubectl'),
     kubeconfig: Schema.string().default(''),
     timeoutMs: Schema.number().default(8_000),
+    context: Schema.string().default(''),
   }),
   // 构建完成主动通知（成功/取消默认回推；失败仍走 analysis，避免双重唤醒）
   notifications: Schema.object({
@@ -359,6 +362,7 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
     binary: config.kubectl.binary,
     kubeconfig: config.kubectl.kubeconfig,
     timeoutMs: config.kubectl.timeoutMs,
+    context: config.kubectl.context,
   })
   const gitRunner = createGitRunner((file, args, options) => new Promise((resolve, reject) => {
     // 与 kubectl 同一执行约定：参数数组、无 shell、超时与输出上限由调用方给定
@@ -368,7 +372,16 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
     })
   }))
   const collectFacts = (input: Parameters<typeof collectDeployFacts>[1]) =>
-    collectDeployFacts({ getClient, targets: config.deployTargets, kubectl: kubectlRunner, git: gitRunner }, input)
+    collectDeployFacts(
+      {
+        getClient,
+        targets: config.deployTargets,
+        kubectl: kubectlRunner,
+        git: gitRunner,
+        defaultContext: config.kubectl.context.trim() === '' ? undefined : config.kubectl.context.trim(),
+      },
+      input,
+    )
   // ⑧ 工具注册（triggerRegistry 接线：build_trigger/retry 成功时写总览记录 + 工作区解析；
   //   listConnections 接线：jenkins_connection_list 枚举连接清单，与 conn.list 路由同源）
   registerJenkinsTools(ctx, {
@@ -420,7 +433,16 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
     getSessionCwd,
     resolveWorkspaceId,
     workspaceNameOf,
-    ...(deployConfigured ? { deploy: { facts: collectFacts } } : {}),
+    deploy: {
+      facts: collectFacts,
+      getConfig: () => ({ targets: config.deployTargets, kubectl: config.kubectl }),
+      updateConfig: async (next) => {
+        if (editor === undefined) {
+          throw new Error('configEditor 不可用：请在 profile 的 cordis.patch.yml 手改 deployTargets / kubectl')
+        }
+        await writeDeployConfigToConfig(editor, name, { deployTargets: next.targets, kubectl: next.kubectl })
+      },
+    },
     settings: {
       get: async () => currentSettings,
       update: async (next) => {

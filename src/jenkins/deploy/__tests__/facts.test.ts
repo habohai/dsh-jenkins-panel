@@ -102,6 +102,7 @@ function kubectlStub(overrides: Partial<KubectlRunner> = {}): KubectlRunner {
     getDeploy: vi.fn(async () => ok(deploymentJson())),
     getPods: vi.fn(async () => ok(podsJson([{ name: 'kubeflow-dashboard-abc', phase: 'Running' }]))),
     rolloutStatus: vi.fn(async () => ok('deployment "kubeflow-dashboard" successfully rolled out')),
+    ensureContext: vi.fn(async () => ok('ai-dx')),
     ...overrides,
   }
 }
@@ -299,6 +300,46 @@ describe('collectDeployFacts（需求 §10 验收口径）', () => {
 
     const withoutBranch = await collectDeployFacts(deps({ git }), { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 })
     expect(withoutBranch.ancestry).toBeUndefined()
+  })
+
+  it('kubeContext：显式配置时带 context 查询并回显集群', async () => {
+    const kubectl = kubectlStub()
+    const facts = await collectDeployFacts(
+      deps({ kubectl, targets: [{ ...TARGET, kubeContext: 'ai-dx' }] }),
+      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
+    )
+    expect(kubectl.ensureContext).toHaveBeenCalledWith('ai-dx')
+    expect(kubectl.getDeploy).toHaveBeenCalledWith('infra', 'kubeflow-dashboard', { context: 'ai-dx' })
+    expect(facts.targets[0].cluster).toBe('ai-dx')
+  })
+
+  it('kubeContext 不存在：告警且不查询（绝不静默回退 current-context）', async () => {
+    const kubectl = kubectlStub({
+      ensureContext: vi.fn(async () => ({ ok: false, kind: 'failed', message: 'kube context "nope" 不存在（可用：ai-dx, pre）' }) as KubectlResult),
+    })
+    const facts = await collectDeployFacts(
+      deps({ kubectl, targets: [{ ...TARGET, kubeContext: 'nope' }] }),
+      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
+    )
+    expect(kubectl.getDeploy).not.toHaveBeenCalled()
+    expect(facts.warnings.join('\n')).toContain('kube context nope 不可用')
+  })
+
+  it('未配置 kubeContext：按宿主机 context 查询并给出显式 warning', async () => {
+    const kubectl = kubectlStub()
+    const facts = await collectDeployFacts(deps({ kubectl }), { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 })
+    expect(kubectl.getDeploy).toHaveBeenCalledWith('infra', 'kubeflow-dashboard', undefined)
+    expect(facts.warnings.join('\n')).toContain('未配置 kubeContext')
+  })
+
+  it('kubectl.context 作为默认值（目标未配时）', async () => {
+    const kubectl = kubectlStub()
+    const facts = await collectDeployFacts(
+      deps({ kubectl, defaultContext: 'pre' }),
+      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
+    )
+    expect(kubectl.getDeploy).toHaveBeenCalledWith('infra', 'kubeflow-dashboard', { context: 'pre' })
+    expect(facts.targets[0].cluster).toBe('pre')
   })
 
   it('构建失败仍返回目标与事实（需求 §9.1）', async () => {

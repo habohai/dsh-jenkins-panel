@@ -109,6 +109,24 @@ export async function writeConnectionsToConfig(
 }
 
 /**
+ * 把部署目标 / kubectl 配置写进本插件的 profile patch 条目（保留其余手改字段）。
+ * 与连接配置不同：部署配置**只**写 profile patch，不落 settings.json（避免两处事实源）。
+ */
+export async function writeDeployConfigToConfig(
+  editor: ConfigEditorFace,
+  packageName: string,
+  next: { deployTargets: unknown; kubectl: unknown },
+): Promise<void> {
+  const entry = editor.entries().find((e) => e.options.name === packageName)
+  if (!entry) throw new Error('未在 profile patch 中定位到本插件条目')
+  await editor.edit(entry, (current) => ({
+    ...current,
+    deployTargets: next.deployTargets,
+    kubectl: next.kubectl,
+  }))
+}
+
+/**
  * 启动期设置收编（0.2.0 存储归一，幂等）：
  * - 无文件（或损坏）→ 生效值 = Config，直接返回；
  * - 有文件 + configEditor 可用 → 把文件值写入本插件 Config 条目（edit 仅覆盖

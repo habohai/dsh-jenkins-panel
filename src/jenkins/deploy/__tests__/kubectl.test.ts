@@ -9,7 +9,7 @@ import {
   type ExecFileFn,
 } from '../kubectl.js'
 
-const config = { binary: 'kubectl', kubeconfig: '', timeoutMs: 8_000 }
+const config = { binary: 'kubectl', kubeconfig: '', timeoutMs: 8_000, context: '' }
 
 function okExec(stdout: string): ExecFileFn {
   return vi.fn(async () => ({ stdout, stderr: '' }))

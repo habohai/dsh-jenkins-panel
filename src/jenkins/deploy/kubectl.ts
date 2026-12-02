@@ -76,11 +76,23 @@ export function assertLabelSelector(selector: string): string {
   }).join(',')
 }
 
+/** kube context 名（kubectl config 里的 context 名；允许 `@` 之外的安全字符） */
+const CONTEXT_NAME = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/
+
+/** 校验 kube context 名（非法直接抛错，绝不进入子进程） */
+export function assertContextName(value: string): string {
+  if (typeof value !== 'string' || !CONTEXT_NAME.test(value) || value.length > 128) {
+    throw new Error(`kubeContext 名称非法：${JSON.stringify(value)}`)
+  }
+  return value
+}
+
 /** 允许的子命令形状（白名单；命中才执行） */
 export type KubectlCommand =
   | { kind: 'get-deploy'; namespace: string; deployment: string }
   | { kind: 'get-pods'; namespace: string; selector: string }
   | { kind: 'rollout-status'; namespace: string; deployment: string }
+  | { kind: 'list-contexts' }
 
 function argsFor(command: KubectlCommand): string[] {
   switch (command.kind) {
@@ -99,6 +111,8 @@ function argsFor(command: KubectlCommand): string[] {
       const deployment = assertKubeName(command.deployment, 'deployment')
       return ['-n', namespace, 'rollout', 'status', `deployment/${deployment}`]
     }
+    case 'list-contexts':
+      return ['config', 'get-contexts', '-o', 'name']
   }
 }
 
@@ -134,14 +148,24 @@ export function classifyKubectlError(err: unknown): { kind: KubectlFailureKind; 
   return { kind: 'failed', message: `kubectl 执行失败（${detail}）` }
 }
 
+/** 单次查询的目标集群（kube context 与可选 kubeconfig；缺省用执行器默认值） */
+export interface KubectlTarget {
+  /** kube context 名（显式指定，避免依赖宿主机 current-context） */
+  context?: string
+  /** 该集群使用的 kubeconfig 路径（缺省用执行器默认值） */
+  kubeconfig?: string
+}
+
 /** 执行器接口（上层只依赖这个面，单测可整体替换） */
 export interface KubectlRunner {
   /** 读 Deployment 原始 JSON（已截断） */
-  getDeploy(namespace: string, deployment: string): Promise<KubectlResult>
+  getDeploy(namespace: string, deployment: string, target?: KubectlTarget): Promise<KubectlResult>
   /** 读 PodList 原始 JSON（已截断） */
-  getPods(namespace: string, selector: string): Promise<KubectlResult>
+  getPods(namespace: string, selector: string, target?: KubectlTarget): Promise<KubectlResult>
   /** rollout status 文本（v2 备用；v1 的 rollout 结论由 Deployment status 推导） */
-  rolloutStatus(namespace: string, deployment: string): Promise<KubectlResult>
+  rolloutStatus(namespace: string, deployment: string, target?: KubectlTarget): Promise<KubectlResult>
+  /** 校验某个 kube context 是否存在（缓存；缺省 context 返回 available 列表） */
+  ensureContext(context: string): Promise<KubectlResult>
 }
 
 /** 构造执行器（config.binary/kubeconfig/timeoutMs；exec 可注入） */
@@ -150,11 +174,14 @@ export function createKubectlRunner(config: KubectlConfig, exec: ExecFileFn = de
   const extra = config.kubeconfig.trim() === '' ? [] : ['--kubeconfig', config.kubeconfig.trim()]
   const timeout = config.timeoutMs > 0 ? config.timeoutMs : 8_000
 
-  const run = async (command: KubectlCommand): Promise<KubectlResult> => {
-    // 参数先构建（内含名称/selector 校验）：非法入参在这里就被拒绝，绝不进入子进程。
+  const run = async (command: KubectlCommand, target?: KubectlTarget): Promise<KubectlResult> => {
+    // 参数先构建（内含名称/selector/context 校验）：非法入参在这里就被拒绝，绝不进入子进程。
     let args: string[]
     try {
-      args = [...extra, ...argsFor(command)]
+      const kubeconfig = target?.kubeconfig?.trim() ?? ''
+      const base = kubeconfig === '' ? extra : ['--kubeconfig', kubeconfig]
+      const contextFlag = target?.context === undefined ? [] : ['--context', assertContextName(target.context)]
+      args = [...base, ...contextFlag, ...argsFor(command)]
     } catch (err) {
       return { ok: false, kind: 'failed', message: err instanceof Error ? err.message : String(err) }
     }
@@ -166,10 +193,46 @@ export function createKubectlRunner(config: KubectlConfig, exec: ExecFileFn = de
     }
   }
 
+  /** context 校验缓存：同一进程内只列一次（避免每次查询多一次 kubectl 调用） */
+  let contextsPromise: Promise<string[]> | undefined
+  const listContexts = async (): Promise<string[]> => {
+    if (contextsPromise === undefined) {
+      contextsPromise = run({ kind: 'list-contexts' }).then((result) => {
+        if (!result.ok) {
+          contextsPromise = undefined
+          return []
+        }
+        return result.stdout.split('\n').map((line) => line.trim()).filter((line) => line !== '')
+      })
+    }
+    return contextsPromise
+  }
+
   return {
-    getDeploy: (namespace, deployment) => run({ kind: 'get-deploy', namespace, deployment }),
-    getPods: (namespace, selector) => run({ kind: 'get-pods', namespace, selector }),
-    rolloutStatus: (namespace, deployment) => run({ kind: 'rollout-status', namespace, deployment }),
+    getDeploy: (namespace, deployment, target) => run({ kind: 'get-deploy', namespace, deployment }, target),
+    getPods: (namespace, selector, target) => run({ kind: 'get-pods', namespace, selector }, target),
+    rolloutStatus: (namespace, deployment, target) => run({ kind: 'rollout-status', namespace, deployment }, target),
+    async ensureContext(context) {
+      let name: string
+      try {
+        name = assertContextName(context)
+      } catch (err) {
+        return { ok: false, kind: 'failed', message: err instanceof Error ? err.message : String(err) }
+      }
+      const available = await listContexts()
+      if (available.length === 0) {
+        // 列不出来（无 kubeconfig / kubectl 不可用）：交给真正的查询去报具体错误
+        return { ok: true, stdout: '' }
+      }
+      if (!available.includes(name)) {
+        return {
+          ok: false,
+          kind: 'failed',
+          message: `kube context "${name}" 不存在（可用：${available.slice(0, 8).join(', ')}${available.length > 8 ? ' …' : ''}）`,
+        }
+      }
+      return { ok: true, stdout: name }
+    },
   }
 }
 
