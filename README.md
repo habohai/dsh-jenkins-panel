@@ -23,52 +23,46 @@
 - **通知配置**：插件页可开关总通知、成功/失败/取消/开始，配置开始阈值与 debounce；离线通知按指数退避重试。
 - **插件页配置（dsh 0.2.0+）**：在 dsh 插件管理页可直接查看并配置本插件（`plugins.bundle.config` / `plugins.row.config` 槽位）——连接管理、默认连接、失败自动分析开关，与设置页卡片同源同款；配置持久化到 profile patch（经宿主 ConfigEditor 校验/持久化）。
 
-## 部署事实（可选）
+## 部署事实（可选，v3）
 
-默认关闭；未配置时不会注册 `jenkins_deploy_facts`、面板不显示部署区块，现有 26 个工具行为不变。
+默认关闭；未配置时不注册 `jenkins_deploy_facts`、面板不显示部署区块。
 
-两个概念分开：
-
-- **环境（environments）**：`kubeContext` + `namespaces`。查询强制 `kubectl --context`，不依赖宿主机
-  `current-context`；context 不存在时只告警、不查询、不回退（避免读到别的集群的事实）。
-- **映射（deployTargets）**：Jenkins 构建（连接 / 任务 / `app_name`）→ 环境 + **精确镜像仓库**。
-  服务清单由插件按镜像仓库**自动发现**，不用手写 Deployment。
+**全局只配「环境」和「连接 ↔ 环境」**：
 
 ```jsonc
 {
   "environments": [
-    { "name": "ai-dx-test", "kubeContext": "ai-dx", "namespaces": ["infra"] }
+    { "name": "ai-dx-test", "kubeContext": "ai-dx", "kubeconfig": "", "namespaces": ["infra"] }
   ],
-  "deployTargets": [
-    {
-      "connection": "ai-dx",
-      "jobName": "ai-dx",
-      "appNameParam": "app_name",
-      "matches": { "appName": "taichu-studio" },
-      "environment": "ai-dx-test",
-      "imageRepo": "registry-dx.wair.ac.cn/taichu-studio/taichu-studio",
-      "exclude": [],
-      "repoPath": "/Users/me/code/ai-platform/taichu-studio"
-    }
-  ],
+  "connectionEnvironments": { "ai-dx": "ai-dx-test" },
   "kubectl": { "binary": "kubectl", "kubeconfig": "", "timeoutMs": 8000, "context": "" }
 }
 ```
 
-为什么必须这样配（ai-dx 真实数据）：
+- `kubeContext` 或 `kubeconfig` 二选一都可：填 context 名就强制 `--context`；填具体 `.yaml`
+  路径就用该文件。两者都不填时只允许显式环境，不依赖宿主机 current-context。
+- `kubectl.context` 是可选默认值，环境里的 `kubeContext` 优先。
 
-- 名字不可推导：`app_name=taichu-studio` 部署的是 `kubeflow-dashboard` 等 5 个 Deployment；
-  `app_name=taichu-web-new` 的镜像仓库是 `taichu-web`。
-- 子串不可用：`taichu-studio` 同时是 Harbor 项目名，里面还有 `…/taichu-studio/sysbench` 等无关镜像，
-  所以只比较 `:`/`@` 之前的**完整仓库串**。
-- 服务会变多：`#5713` 一次构建实际部署 5 个服务（kubeflow-dashboard / kubeflow-consumer /
-  kubeflow-dashboard-schedule / kubeflow-dashboard-worker / kubeflow-watch），手写枚举必漏。
+**服务映射不再是全局配置**：每个会话编译的服务不同，插件在**该会话首次成功构建**后，从构建日志
+自动识别「镜像仓库 + tag + namespace + Deployment 清单」，存为**会话侧映射**：
 
-返回里除了 `targets`（本次构建部署的服务），还有 `siblings`（同仓库但 tag 更旧的服务），
-用于回答「还有谁没跟上 / 现在跑的是谁的代码」。`isCurrent` 用 **tag 严格相等** 判定（证据写
-`isCurrentEvidence=tag`），比 v1 的时间窗口更硬。
+```text
+pushing manifest for registry-dx.../taichu-studio:dev-564fe78-...-amd@sha256:...
++ kubectl -n infra '--kubeconfig=dx' apply -f .
+deployment.apps/kubeflow-dashboard configured        ← 服务清单直接来自日志
+```
 
-面板「设置 → Jenkins 连接 → 部署环境与映射」可直接增删环境与映射，保存写入 profile patch。
+- 识别唯一 → 直接记录（`mappingSource=session-log`），下次构建复用；
+- 识别出多个候选 → 不猜：面板显示候选，人工点「使用此映射」后才生效（`session-confirmed`）；
+- 失败/取消的构建不学习（用户决策：只学成功构建）；
+- 会话侧映射存在插件 registry 文件里（`deployHints`），随 TTL 清理，不污染 profile 配置。
+
+`jenkins_deploy_facts` 解析优先级：`会话确认 > 会话日志学习 > 全局 deployTargets（旧配置兜底）`。
+返回里 `targets` 是本次构建实际部署的服务（按镜像仓库自动发现、tag 严格相等），`siblings` 是同仓库
+但 tag 更旧的服务（回答「谁没跟上 / 现在跑的是谁的代码」）。
+
+面板「设置 → Jenkins 连接 → 部署环境」只编辑环境 / 连接映射 / kubectl；候选确认在构建详情的
+「部署」区块里完成。
 
 ## 安装
 
@@ -110,7 +104,8 @@ npm install github:developerdh/dsh-jenkins-panel
 | `notifications.startedThresholdMs` | `30000` | 开始通知的排队阈值 |
 | `notifications.debounceMs` | `2000` | 同一会话内多构建完成通知的合并窗口 |
 | `environments` | `[]` | 部署环境（kubeContext + namespaces） |
-| `deployTargets` | `[]` | 构建 → 环境/镜像仓库映射；为空时部署事实能力关闭 |
+| `connectionEnvironments` | `{}` | Jenkins 连接 → 部署环境 |
+| `deployTargets` | `[]` | 旧版全局映射（兼容，最低优先级） |
 | `kubectl.binary` | `kubectl` | kubectl 可执行文件路径 |
 | `kubectl.kubeconfig` | `""` | 可选 kubeconfig 路径（空 = 宿主机默认 context） |
 | `kubectl.timeoutMs` | `8000` | 单次 kubectl 超时 |

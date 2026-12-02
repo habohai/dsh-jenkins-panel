@@ -20,6 +20,13 @@
   证据记在 `isCurrentEvidence`，避免把流水线仓库 commit 误当成应用 commit。
 - 集群维度：每映射显式 `kubeContext`，强制 `--context`，context 不存在 → 只告警不查询（防止按宿主机
   current-context 读到别的集群的事实）；面板设置卡片可编辑映射与 kubectl 配置。
+- v3（同日，用户提出「映射应放会话侧、从日志自动学」）：
+  - 全局只保留 `environments` + `connectionEnvironments` + `kubectl`（kubeContext 或 kubeconfig 均可）；
+  - 会话侧 `deployHints`（存 registry，随 TTL 清理）：成功构建后从日志解析「镜像仓库/tag/namespace/
+    Deployment 清单」，唯一则自动记录，多个候选则面板人工确认；
+  - 失败/取消构建不学习（用户决策）；
+  - 解析优先级：会话确认 > 会话日志 > 全局旧配置；
+  - 实测 #5713 日志可完整解析出 5 个 Deployment，自动学习 + 发现端到端通过。
 - 明确不做：集群写操作、自动重试/部署、业务功能验收、分支流向策略。
 
 ## 当前状态
@@ -45,7 +52,7 @@
 
 ```text
 lint / typecheck / test / build 通过
-584 tests
+598 tests
 ```
 
 ## P0 / P1（已完成）

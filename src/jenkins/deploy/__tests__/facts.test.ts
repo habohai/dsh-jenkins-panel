@@ -211,7 +211,7 @@ describe('collectDeployFacts：自动发现（需求 v2）', () => {
       input,
     )
     expect(kubectl.listDeploys).not.toHaveBeenCalled()
-    expect(facts.warnings.join('\n')).toContain('不存在的环境')
+    expect(facts.warnings.join('\n')).toContain('找不到环境')
   })
 
   it('kube context 不存在：不查询（不静默回退 current-context）', async () => {
@@ -293,6 +293,95 @@ describe('collectDeployFacts：自动发现（需求 v2）', () => {
     )
     expect(git.isAncestor).toHaveBeenCalledWith({ repoPath: '/tmp/repo', commit: '564fe78', branch: 'dev' })
     expect(facts.ancestry).toMatchObject({ isAncestor: true, checkedIn: '/tmp/repo' })
+  })
+})
+
+describe('会话侧映射与日志自动学习（v3）', () => {
+  const LOG = [
+    '#24 pushing manifest for registry-dx.wair.ac.cn/taichu-studio/taichu-studio:dev-564fe78-202612011833-amd@sha256:aa',
+    "+ kubectl -n infra '--kubeconfig=dx' apply -f .",
+    'deployment.apps/kubeflow-dashboard configured',
+    'deployment.apps/kubeflow-watch configured',
+  ].join('\n')
+
+  it('已有会话 hint：直接按 hint 的镜像仓库发现，不再学习', async () => {
+    const saveHint = vi.fn(async () => {})
+    const getBuildLog = vi.fn(async () => LOG)
+    const facts = await collectDeployFacts(
+      deps({
+        targets: [],
+        connectionEnvironments: { 'ai-dx': 'ai-dx-test' },
+        hintsOfSession: () => [{
+          sessionId: 's1', connection: 'ai-dx', jobName: 'ai-dx', appName: 'taichu-studio',
+          imageRepo: REPO, environment: 'ai-dx-test', namespace: 'infra', deployments: [],
+          buildNumber: null, tag: null, confidence: 'log', learnedAt: 1,
+        }],
+        saveHint,
+        getBuildLog,
+      }),
+      { ...input, sessionId: 's1' },
+    )
+    expect(facts.mappingSource).toBe('session-log')
+    expect(facts.targets.length).toBe(5)
+    expect(saveHint).not.toHaveBeenCalled()
+    expect(getBuildLog).not.toHaveBeenCalled()
+  })
+
+  it('成功构建 + 无映射：从日志学习并保存到会话', async () => {
+    const saveHint = vi.fn(async () => {})
+    const facts = await collectDeployFacts(
+      deps({
+        targets: [],
+        connectionEnvironments: { 'ai-dx': 'ai-dx-test' },
+        hintsOfSession: () => [],
+        saveHint,
+        getBuildLog: async () => LOG,
+      }),
+      { ...input, sessionId: 's1' },
+    )
+    expect(saveHint).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 's1', imageRepo: REPO, environment: 'ai-dx-test', confidence: 'log',
+      tag: BUILD_TAG, deployments: ['kubeflow-dashboard', 'kubeflow-watch'],
+    }))
+    expect(facts.mappingSource).toBe('session-log')
+    expect(facts.targets.length).toBe(5)
+  })
+
+  it('失败构建不学习（用户决策：只在成功时学）', async () => {
+    const saveHint = vi.fn(async () => {})
+    const getBuildLog = vi.fn(async () => LOG)
+    const facts = await collectDeployFacts(
+      deps({
+        targets: [],
+        getClient: async () => clientStub({ ...buildJson(), result: 'FAILURE' }),
+        hintsOfSession: () => [],
+        saveHint,
+        getBuildLog,
+      }),
+      { ...input, sessionId: 's1' },
+    )
+    expect(getBuildLog).not.toHaveBeenCalled()
+    expect(saveHint).not.toHaveBeenCalled()
+    expect(facts.targets).toEqual([])
+  })
+
+  it('日志多候选：不保存、needsConfig=true 并返回候选', async () => {
+    const log = `${LOG}\n#24 pushing manifest for registry-dx.wair.ac.cn/taichu-studio/other:dev-9999999-202612011900-amd@sha256:aa`
+    const saveHint = vi.fn(async () => {})
+    const facts = await collectDeployFacts(
+      deps({
+        targets: [],
+        connectionEnvironments: { 'ai-dx': 'ai-dx-test' },
+        hintsOfSession: () => [],
+        saveHint,
+        getBuildLog: async () => log,
+      }),
+      { ...input, sessionId: 's1' },
+    )
+    expect(saveHint).not.toHaveBeenCalled()
+    expect(facts.needsConfig).toBe(true)
+    expect(facts.candidates.length).toBe(2)
+    expect(facts.targets).toEqual([])
   })
 })
 

@@ -7,6 +7,27 @@
  * 形状。实现细节（kubectl 执行器、git 判定、目标匹配、事实聚合）在各自模块里。
  */
 
+/** 会话侧学习到的部署映射（v3：从构建日志自动学习 / 人工确认） */
+export interface DeployHint {
+  /** 归属会话（学习/确认时所在会话） */
+  sessionId: string
+  connection: string
+  jobName: string
+  /** 构建参数 app_name（可能为空） */
+  appName: string | null
+  /** 自动识别或人工确认的镜像仓库（精确、不含 tag） */
+  imageRepo: string
+  /** 环境名（按 connectionEnvironments 或日志线索匹配；可能为空） */
+  environment: string | null
+  namespace: string | null
+  deployments: string[]
+  buildNumber: number | null
+  tag: string | null
+  /** log = 自动识别；confirmed = 人工确认 */
+  confidence: 'log' | 'confirmed'
+  learnedAt: number
+}
+
 /** 一个部署目标（namespace + Deployment + 可选容器） */
 export interface DeployTargetRef {
   namespace: string
@@ -50,9 +71,10 @@ export interface DeployTargetConfig {
   /** 参数匹配条件；缺省表示匹配该任务的任意构建 */
   matches?: { appName?: string }
   /** 目标环境名（引用 `environments[].name`） */
-  environment: string
+  /** 目标环境（旧配置必填；v3 可由 connectionEnvironments / 会话 hint 推导） */
+  environment?: string
   /** 精确镜像仓库（如 `registry-dx.wair.ac.cn/taichu-studio/taichu-studio`），用于反查服务 */
-  imageRepo: string
+  imageRepo?: string
   /** 排除的 Deployment 名（例如 canary / 临时副本） */
   exclude?: string[]
   /**
@@ -122,6 +144,16 @@ export interface DeployTargetFacts {
   isCurrentEvidence: 'commit' | 'tag' | 'tag-window' | 'none'
 }
 
+/** 待确认的候选映射（来自构建日志） */
+export interface DeployCandidateFacts {
+  imageRepo: string
+  tag: string | null
+  commit: string | null
+  namespace: string | null
+  deployments: string[]
+  environmentToken: string | null
+}
+
 /** 同仓库的其它服务快照（不查询 rollout，只给名字与 tag） */
 export interface DeploySiblingFacts {
   namespace: string
@@ -162,6 +194,12 @@ export interface DeployFacts {
   }
   /** 命中的环境名（未命中时为 null） */
   environment: string | null
+  /** 映射来源：会话自动识别 / 会话确认 / 全局配置；null = 未确定 */
+  mappingSource: 'session-log' | 'session-confirmed' | 'global' | null
+  /** true = 日志识别出候选但不确定，需要人工确认（targets 为空） */
+  needsConfig: boolean
+  /** 需要人工确认时的候选 */
+  candidates: DeployCandidateFacts[]
   /** 本次构建实际部署的目标（自动发现或显式配置） */
   targets: DeployTargetFacts[]
   /**

@@ -87,7 +87,9 @@ export interface ConfigShape {
   }
   /** 部署事实：部署环境（kube context + 命名空间范围） */
   environments: DeployEnvironment[]
-  /** 部署事实：显式「构建 → 环境/镜像仓库」映射；为空时该能力整体关闭 */
+  /** 连接 → 部署环境名（全局只配这个对应关系） */
+  connectionEnvironments: Record<string, string>
+  /** 部署事实：显式「构建 → 环境/镜像仓库」映射（旧配置/兜底；为空时走会话侧自动学习） */
   deployTargets: DeployTargetConfig[]
   /** kubectl 只读查询配置（部署事实 v1） */
   kubectl: KubectlConfig
@@ -149,7 +151,9 @@ export const Config: Schema<ConfigShape> = Schema.object({
       namespaces: Schema.array(Schema.string()).default([]),
     }),
   ).default([]),
-  // 部署映射：按 imageRepo 自动发现服务，绝不从 app_name 推导 Deployment
+  // 连接 → 环境名（全局只配这条对应关系；映射由会话侧从构建日志自动学习）
+  connectionEnvironments: Schema.dict(Schema.string()).default({}),
+  // 部署映射（旧配置/兜底）：按 imageRepo 自动发现服务，绝不从 app_name 推导 Deployment
   deployTargets: Schema.array(
     Schema.object({
       connection: Schema.string(),
@@ -390,6 +394,13 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
         getClient,
         targets: config.deployTargets,
         environments: config.environments,
+        connectionEnvironments: config.connectionEnvironments,
+        hintsOfSession: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
+        saveHint: (hint) => triggerRegistry.recordDeployHint(hint),
+        getBuildLog: async (connection, jobName, buildNumber, tail) => {
+          const client = await getClient(connection)
+          return (await client.getBuildLog(jobName, buildNumber, { tail })).log
+        },
         kubectl: kubectlRunner,
         git: gitRunner,
         defaultContext: config.kubectl.context.trim() === '' ? undefined : config.kubectl.context.trim(),
@@ -436,14 +447,23 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       })
     },
     listConnections: () => listConnections(registry, ctx.credentials),
+    sessionIdOf: (exec) => exec.agent?.id,
     ...(deployConfigured
       ? {
           deploy: {
             getClient,
             targets: config.deployTargets,
             environments: config.environments,
+            connectionEnvironments: config.connectionEnvironments,
+            hintsOfSession: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
+            saveHint: (hint) => triggerRegistry.recordDeployHint(hint),
+            getBuildLog: async (connection, jobName, buildNumber, tail) => {
+              const client = await getClient(connection)
+              return (await client.getBuildLog(jobName, buildNumber, { tail })).log
+            },
             kubectl: kubectlRunner,
             git: gitRunner,
+            sessionIdOf: (exec) => exec.agent?.id,
             ...(config.kubectl.context.trim() === '' ? {} : { defaultContext: config.kubectl.context.trim() }),
           },
         }
@@ -460,13 +480,24 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
     workspaceNameOf,
     deploy: {
       facts: collectFacts,
-      getConfig: () => ({ environments: config.environments, targets: config.deployTargets, kubectl: config.kubectl }),
+      getConfig: () => ({
+        environments: config.environments,
+        connectionEnvironments: config.connectionEnvironments,
+        targets: config.deployTargets,
+        kubectl: config.kubectl,
+      }),
+      hints: {
+        list: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
+        confirm: (hint) => triggerRegistry.recordDeployHint(hint),
+        remove: (sessionId, key) => triggerRegistry.deleteDeployHints(sessionId, key),
+      },
       updateConfig: async (next) => {
         if (editor === undefined) {
           throw new Error('configEditor 不可用：请在 profile 的 cordis.patch.yml 手改 deployTargets / kubectl')
         }
         await writeDeployConfigToConfig(editor, name, {
           environments: (next as { environments?: unknown }).environments ?? config.environments,
+          connectionEnvironments: (next as { connectionEnvironments?: unknown }).connectionEnvironments ?? config.connectionEnvironments,
           deployTargets: next.targets,
           kubectl: next.kubectl,
         })

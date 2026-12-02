@@ -7,12 +7,15 @@
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 
 import type { TriggerRegistry } from '../jenkins/registry.js'
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { collectDeployFacts, type DeployFactsDeps } from '../jenkins/deploy/facts.js'
 import { asJson, textContent } from './shared.js'
 
 /** 部署事实工具依赖 */
 export interface DeployToolsDeps extends DeployFactsDeps {
   triggerRegistry?: TriggerRegistry
+  /** 当前会话（会话侧映射隔离用；缺省取 exec.agent.id） */
+  sessionIdOf?: (exec: ToolRunContext) => string | undefined
 }
 
 /** 构造 `jenkins_deploy_facts`（未配置目标时返回空数组，由接线方决定是否注册） */
@@ -34,7 +37,7 @@ export function defineDeployTools(deps: DeployToolsDeps): ToolDefinition[] {
         schema: { type: 'json', description: '{ configured, build, targets[], ancestry?, warnings[] }' },
         render: (_args, value) => textContent(value),
       },
-      async execute(args) {
+      async execute(args, exec) {
         // triggerId → 触发记录（沿用 wait 的习惯：id 优先，缺失时退回 jobName/buildNumber）
         let jobName = args.jobName
         let buildNumber = args.buildNumber
@@ -48,7 +51,9 @@ export function defineDeployTools(deps: DeployToolsDeps): ToolDefinition[] {
         }
         if (jobName === undefined || jobName === '') throw new Error('需要 jobName（或提供 triggerId）')
 
+        const sessionId = deps.sessionIdOf?.(exec) ?? exec.agent?.id
         const facts = await collectDeployFacts(deps, {
+          ...(sessionId === undefined ? {} : { sessionId }),
           ...(connection === undefined ? {} : { connection }),
           jobName,
           ...(buildNumber === undefined ? {} : { buildNumber }),

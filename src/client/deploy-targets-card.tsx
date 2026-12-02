@@ -182,6 +182,7 @@ export function deploySetOp(
   section: Record<string, unknown> | undefined,
   next: {
     environments: DeployEnvironmentConfig[]
+    connectionEnvironments: Record<string, string>
     targets: DeployTargetConfig[]
     kubectl: DeployConfigPayload['kubectl']
   },
@@ -190,8 +191,43 @@ export function deploySetOp(
   return {
     op: 'set',
     path: [],
-    value: { ...base, environments: next.environments, deployTargets: next.targets, kubectl: next.kubectl },
+    value: {
+      ...base,
+      environments: next.environments,
+      connectionEnvironments: next.connectionEnvironments,
+      deployTargets: next.targets,
+      kubectl: next.kubectl,
+    },
   }
+}
+
+/** 连接 → 环境 表单行 */
+export interface ConnEnvRow {
+  id: string
+  connection: string
+  environment: string
+}
+
+export function emptyConnEnvRow(): ConnEnvRow {
+  return { id: nextId('ce'), connection: '', environment: '' }
+}
+
+export function rowsOfConnectionEnvironments(map: Record<string, string> | undefined): ConnEnvRow[] {
+  return Object.entries(map ?? {}).map(([connection, environment]) => ({
+    id: nextId('ce'),
+    connection,
+    environment,
+  }))
+}
+
+export function connectionEnvironmentsOfRows(rows: readonly ConnEnvRow[]): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const row of rows) {
+    const connection = row.connection.trim()
+    const environment = row.environment.trim()
+    if (connection !== '' && environment !== '') out[connection] = environment
+  }
+  return out
 }
 
 interface KubectlForm {
@@ -210,7 +246,8 @@ export interface DeployTargetsSectionProps {
 
 export function DeployTargetsSection({ configForm, writable = true }: DeployTargetsSectionProps) {
   const [envRows, setEnvRows] = useState<EnvRow[]>([])
-  const [rows, setRows] = useState<DeployRow[]>([])
+  const [connEnvRows, setConnEnvRows] = useState<ConnEnvRow[]>([])
+  const [legacyTargets, setLegacyTargets] = useState<DeployTargetConfig[]>([])
   const [kubectl, setKubectl] = useState<KubectlForm>(DEFAULT_KUBECTL)
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -223,7 +260,8 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
       if (snap.status === 'ready' && snap.value) {
         const value = snap.value as Record<string, unknown>
         setEnvRows(rowsOfEnvironments(value.environments as DeployEnvironmentConfig[] | undefined))
-        setRows(rowsOfDeployTargets(value.deployTargets as DeployTargetConfig[] | undefined))
+        setConnEnvRows(rowsOfConnectionEnvironments(value.connectionEnvironments as Record<string, string> | undefined))
+        setLegacyTargets((value.deployTargets as DeployTargetConfig[] | undefined) ?? [])
         const k = (value.kubectl ?? {}) as Partial<KubectlForm>
         setKubectl({
           binary: k.binary ?? DEFAULT_KUBECTL.binary,
@@ -240,7 +278,8 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
       .then((config) => {
         if (cancelled) return
         setEnvRows(rowsOfEnvironments(config.environments))
-        setRows(rowsOfDeployTargets(config.targets))
+        setConnEnvRows(rowsOfConnectionEnvironments(config.connectionEnvironments))
+        setLegacyTargets(config.targets ?? [])
         setKubectl({
           binary: config.kubectl.binary,
           kubeconfig: config.kubectl.kubeconfig,
@@ -262,30 +301,41 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
 
   const patchEnv = (id: string, patch: Partial<EnvRow>) =>
     setEnvRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)))
-  const patchRow = (id: string, patch: Partial<DeployRow>) =>
-    setRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)))
+  const patchConnEnv = (id: string, patch: Partial<ConnEnvRow>) =>
+    setConnEnvRows((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)))
 
   const save = async () => {
     setError(null)
     setMessage(null)
-    const validation = validateConfigRows(envRows, rows)
-    if (validation !== null) {
-      setError(validation)
-      return
+    const names = envRows.map((row) => row.name.trim())
+    for (let i = 0; i < envRows.length; i += 1) {
+      const errorText = validateEnvRow(envRows[i], names)
+      if (errorText !== null) {
+        setError(`环境第 ${i + 1} 行：${errorText}`)
+        return
+      }
+    }
+    const connectionEnvironments = connectionEnvironmentsOfRows(connEnvRows)
+    for (const row of connEnvRows) {
+      if (row.connection.trim() !== '' && row.environment.trim() !== '' && !names.includes(row.environment.trim())) {
+        setError(`连接映射引用了未定义的环境：${row.environment}`)
+        return
+      }
     }
     setBusy(true)
     try {
       const environments = environmentsOfRows(envRows)
-      const targets = deployTargetsOfRows(rows)
       const kubectlPayload = { ...kubectl, kubeconfig: kubectl.kubeconfig.trim() }
       if (configForm) {
         const section = (configForm.state.value ?? {}) as Record<string, unknown>
-        const ok = await configForm.mutate([deploySetOp(section, { environments, targets, kubectl: kubectlPayload })])
+        const ok = await configForm.mutate([
+          deploySetOp(section, { environments, connectionEnvironments, targets: legacyTargets, kubectl: kubectlPayload }),
+        ])
         if (!ok) throw new Error('宿主拒绝了配置写入（可能已被他人修改，请重试）')
       } else {
-        await updateDeployConfig({ environments, targets, kubectl: kubectlPayload })
+        await updateDeployConfig({ environments, connectionEnvironments, targets: legacyTargets, kubectl: kubectlPayload })
       }
-      setMessage(`已保存 ${environments.length} 个环境 / ${targets.length} 条映射${configForm ? '（插件重载后生效）' : ''}`)
+      setMessage(`已保存 ${environments.length} 个环境 / ${Object.keys(connectionEnvironments).length} 条连接映射${configForm ? '（插件重载后生效）' : ''}`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -297,10 +347,10 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
 
   return (
     <div className="jenkins_deployCfg" data-dsh-jenkins-panel-deploy-cfg="">
-      <div className="jenkins_connCardName">部署环境与映射（可选）</div>
+      <div className="jenkins_connCardName">部署环境（全局）</div>
       <div className="jenkins_note" style={{ textAlign: 'left' }}>
-        映射只写到「环境 + 镜像仓库」，服务清单由插件按镜像仓库自动发现（一个 taichu-studio 构建实际部署
-        5 个 Deployment）。kubeContext 必填，查询强制带 <code>--context</code>，不会用宿主机当前集群。
+        全局只配「集群环境」和「Jenkins 连接 → 环境」的对应关系；具体服务映射由插件在**每个会话**里
+        从成功构建日志自动学习，不用在这里逐个写服务。kubeContext 必填，查询强制带 <code>--context</code>。
       </div>
 
       <div className="jenkins_deployCfgTitle" style={{ marginTop: 8 }}>环境</div>
@@ -326,7 +376,7 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
             </span>
             <span className="jenkins_kvKey">kubeconfig</span>
             <span className="jenkins_connCardV">
-              <input className="jenkins_textInput" value={row.kubeconfig} placeholder="（空=默认）"
+              <input className="jenkins_textInput" value={row.kubeconfig} placeholder="（空=默认；也可填具体 .yaml）"
                 onChange={(e) => patchEnv(row.id, { kubeconfig: e.target.value })} disabled={disabled} />
             </span>
           </div>
@@ -340,7 +390,7 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
       ))}
       {envRows.length === 0 && (
         <div className="jenkins_deployCfgEmpty" data-dsh-jenkins-panel-env-empty="">
-          还没有环境。环境 = kubeContext + namespaces（告诉插件去哪个集群、哪些命名空间找）。
+          还没有环境。环境 = kubeContext + namespaces（去哪个集群、哪些命名空间找）。
         </div>
       )}
       <div className="jenkins_ops">
@@ -350,74 +400,43 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
         </button>
       </div>
 
-      <div className="jenkins_deployCfgTitle" style={{ marginTop: 10 }}>映射</div>
-      {rows.map((row) => (
+      <div className="jenkins_deployCfgTitle" style={{ marginTop: 12 }}>Jenkins 连接 → 环境</div>
+      {connEnvRows.map((row) => (
         <div className="jenkins_deployCfgRow" key={row.id}>
           <div className="jenkins_connCardKv">
             <span className="jenkins_kvKey">连接</span>
             <span className="jenkins_connCardV">
-              <input className="jenkins_textInput" value={row.connection} placeholder="ai-dx（空=默认）"
-                onChange={(e) => patchRow(row.id, { connection: e.target.value })} disabled={disabled} />
+              <input className="jenkins_textInput" value={row.connection} placeholder="ai-dx"
+                onChange={(e) => patchConnEnv(row.id, { connection: e.target.value })} disabled={disabled} />
             </span>
-            <span className="jenkins_kvKey">任务</span>
-            <span className="jenkins_connCardV">
-              <input className="jenkins_textInput" value={row.jobName} placeholder="ai-dx"
-                onChange={(e) => patchRow(row.id, { jobName: e.target.value })} disabled={disabled} />
-            </span>
-            <span className="jenkins_kvKey">app_name</span>
-            <span className="jenkins_connCardV">
-              <input className="jenkins_textInput" value={row.appName} placeholder="taichu-studio（空=全部）"
-                onChange={(e) => patchRow(row.id, { appName: e.target.value })} disabled={disabled} />
-            </span>
-          </div>
-          <div className="jenkins_connCardKv">
             <span className="jenkins_kvKey">环境</span>
             <span className="jenkins_connCardV">
               <select className="jenkins_textInput" value={row.environment}
-                onChange={(e) => patchRow(row.id, { environment: e.target.value })} disabled={disabled}>
+                onChange={(e) => patchConnEnv(row.id, { environment: e.target.value })} disabled={disabled}>
                 <option value="">（选择环境）</option>
                 {envRows.map((env) => (
                   <option key={env.id} value={env.name.trim()}>{env.name.trim() || '（未命名）'}</option>
                 ))}
               </select>
             </span>
-            <span className="jenkins_kvKey">镜像仓库</span>
-            <span className="jenkins_connCardV">
-              <input className="jenkins_textInput" value={row.imageRepo}
-                placeholder="registry-dx.wair.ac.cn/taichu-studio/taichu-studio"
-                onChange={(e) => patchRow(row.id, { imageRepo: e.target.value })} disabled={disabled} />
-            </span>
-          </div>
-          <div className="jenkins_connCardKv">
-            <span className="jenkins_kvKey">排除</span>
-            <span className="jenkins_connCardV">
-              <input className="jenkins_textInput" value={row.exclude} placeholder="canary（逗号分隔，可选）"
-                onChange={(e) => patchRow(row.id, { exclude: e.target.value })} disabled={disabled} />
-            </span>
-            <span className="jenkins_kvKey">仓库路径</span>
-            <span className="jenkins_connCardV">
-              <input className="jenkins_textInput" value={row.repoPath} placeholder="ancestry 用（可选）"
-                onChange={(e) => patchRow(row.id, { repoPath: e.target.value })} disabled={disabled} />
-            </span>
           </div>
           <div className="jenkins_ops">
             <button type="button" className="jenkins_pillBtn jenkins_pillBtnDanger" disabled={disabled}
-              onClick={() => setRows((prev) => prev.filter((item) => item.id !== row.id))}>
+              onClick={() => setConnEnvRows((prev) => prev.filter((item) => item.id !== row.id))}>
               删除映射
             </button>
           </div>
         </div>
       ))}
-      {rows.length === 0 && (
-        <div className="jenkins_deployCfgEmpty" data-dsh-jenkins-panel-map-empty="">
-          还没有映射。映射 = 「哪个构建（连接/任务/app_name）→ 哪个环境 + 哪个镜像仓库」；
-          服务清单会按镜像仓库自动发现，不用逐个写 Deployment。
+      {connEnvRows.length === 0 && (
+        <div className="jenkins_deployCfgEmpty" data-dsh-jenkins-panel-connevv-empty="">
+          还没有连接映射。一个 Jenkins 连接对应一个部署环境（例如 ai-dx → ai-dx-test）。
         </div>
       )}
       <div className="jenkins_ops">
         <button type="button" className="jenkins_pillBtn" disabled={disabled}
-          onClick={() => setRows((prev) => [...prev, emptyDeployRow()])}>
-          添加映射
+          onClick={() => setConnEnvRows((prev) => [...prev, emptyConnEnvRow()])}>
+          添加连接映射
         </button>
       </div>
 
@@ -430,8 +449,13 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
         </span>
         <span className="jenkins_kvKey">kubeconfig</span>
         <span className="jenkins_connCardV">
-          <input className="jenkins_textInput" value={kubectl.kubeconfig} placeholder="（空=默认 ~/.kube/config）"
+          <input className="jenkins_textInput" value={kubectl.kubeconfig} placeholder="（空=默认 ~/.kube/config；也可填具体 .yaml）"
             onChange={(e) => setKubectl({ ...kubectl, kubeconfig: e.target.value })} disabled={disabled} />
+        </span>
+        <span className="jenkins_kvKey">默认 context</span>
+        <span className="jenkins_connCardV">
+          <input className="jenkins_textInput" value={kubectl.context} placeholder="（空=由环境里的 kubeContext 决定）"
+            onChange={(e) => setKubectl({ ...kubectl, context: e.target.value })} disabled={disabled} />
         </span>
         <span className="jenkins_kvKey">超时</span>
         <span className="jenkins_connCardV">
@@ -442,7 +466,7 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
 
       <div className="jenkins_ops">
         <button type="button" className="jenkins_pillBtn" onClick={() => void save()} disabled={disabled || !loaded}>
-          {busy ? '保存中…' : '保存部署配置'}
+          {busy ? '保存中…' : '保存部署环境'}
         </button>
         {!writable && <span className="jenkins_opMessage" style={{ marginTop: 0 }}>当前环境不可写配置</span>}
       </div>

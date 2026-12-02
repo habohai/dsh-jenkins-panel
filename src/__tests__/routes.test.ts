@@ -178,6 +178,28 @@ describe('triggered.*（总览，跨连接混合）', () => {
     expect(del.payload).toEqual({ ok: true, value: { deleted: 1 } })
   })
 
+  it('deploy.hints / deploy.hint.confirm / delete：按会话读写映射', async () => {
+    const confirm = vi.fn(async () => {})
+    const remove = vi.fn(async () => 1)
+    const { route } = createBed({
+      deploy: {
+        facts: vi.fn(),
+        hints: { list: (sessionId) => [{ sessionId, imageRepo: 'r/a/b' }], confirm, remove },
+      },
+    })
+    const list = await invoke(route, 'POST', '/jenkins/api/deploy.hints', { sessionId: 's1' })
+    expect((list.payload as { value: unknown[] }).value).toHaveLength(1)
+
+    const confirmed = await invoke(route, 'POST', '/jenkins/api/deploy.hint.confirm', {
+      sessionId: 's1', connection: 'ai-dx', jobName: 'ai-dx', imageRepo: 'r/a/b',
+    })
+    expect(confirmed.payload).toMatchObject({ ok: true })
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', confidence: 'confirmed' }))
+
+    await invoke(route, 'POST', '/jenkins/api/deploy.hint.delete', { sessionId: 's1', connection: 'ai-dx', jobName: 'ai-dx' })
+    expect(remove).toHaveBeenCalledWith('s1', { connection: 'ai-dx', jobName: 'ai-dx', appName: null })
+  })
+
   it('deploy.facts：未接线时返回未配置说明（不改动其它 method）', async () => {
     const { route } = createBed()
     const res = await invoke(route, 'POST', '/jenkins/api/deploy.facts', { jobName: 'ai-dx' })
@@ -194,7 +216,7 @@ describe('triggered.*（总览，跨连接混合）', () => {
     const { route } = createBed({
       deploy: {
         facts: vi.fn(),
-        getConfig: () => ({ environments: [], targets: [{ jobName: 'ai-dx' }], kubectl }),
+        getConfig: () => ({ environments: [], connectionEnvironments: {}, targets: [{ jobName: 'ai-dx' }], kubectl }),
       },
     })
     const res = await invoke(route, 'POST', '/jenkins/api/deploy.get', {})
@@ -228,6 +250,9 @@ describe('triggered.*（总览，跨连接混合）', () => {
         branch: null,
       },
       environment: null,
+      mappingSource: null,
+      needsConfig: false,
+      candidates: [],
       targets: [],
       siblings: [],
       warnings: [],

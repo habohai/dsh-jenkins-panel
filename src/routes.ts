@@ -48,9 +48,28 @@ export interface JenkinsRoutesDeps {
   deploy?: {
     facts: (input: { connection?: string; jobName: string; buildNumber?: number; branch?: string; repoPath?: string }) => Promise<DeployFacts>
     /** 读取部署目标 / kubectl 配置（部署配置区用） */
-    getConfig?: () => { environments: unknown[]; targets: unknown[]; kubectl: unknown }
+    getConfig?: () => { environments: unknown[]; connectionEnvironments: unknown; targets: unknown[]; kubectl: unknown }
     /** 写入部署配置（host 经 ConfigEditor 写 profile patch；不可用时报错） */
-    updateConfig?: (next: { environments: unknown[]; targets: unknown[]; kubectl: unknown }) => Promise<void>
+    updateConfig?: (next: { environments: unknown[]; connectionEnvironments: unknown; targets: unknown[]; kubectl: unknown }) => Promise<void>
+    /** 会话侧部署映射（v3：日志学习/人工确认） */
+    hints?: {
+      list: (sessionId: string) => unknown[]
+      confirm: (hint: {
+        sessionId: string
+        connection: string
+        jobName: string
+        appName: string | null
+        imageRepo: string
+        environment: string | null
+        namespace: string | null
+        deployments: string[]
+        buildNumber: number | null
+        tag: string | null
+        confidence: 'confirmed'
+        learnedAt: number
+      }) => Promise<void>
+      remove: (sessionId: string, key?: { connection: string; jobName: string; appName: string | null }) => Promise<number>
+    }
   }
   /** 连接设置读写（CLIENT-M2-07 自建链路：JSON 文件持久化 + registry.reload；缺省返回未接线错误） */
   settings?: {
@@ -191,7 +210,7 @@ function dispatch(method: string, body: RouteBody, deps: JenkinsRoutesDeps): Pro
       return withResolvedClient(body, deps, (client, fullName) => client.getBuildStatus(fullName, asInt(body.buildNumber)))
     case 'deploy.get': {
       const config = deps.deploy?.getConfig?.()
-      if (config === undefined) return Promise.resolve({ environments: [], targets: [], kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: '' } })
+      if (config === undefined) return Promise.resolve({ environments: [], connectionEnvironments: {}, targets: [], kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: '' } })
       return Promise.resolve(config)
     }
     case 'deploy.update': {
@@ -199,12 +218,51 @@ function dispatch(method: string, body: RouteBody, deps: JenkinsRoutesDeps): Pro
         throw new Error('当前环境不可写部署配置：请在 profile 的 cordis.patch.yml 手改 deployTargets / kubectl')
       }
       const environments = Array.isArray(body.environments) ? body.environments : []
+      const connectionEnvironments = typeof body.connectionEnvironments === 'object' && body.connectionEnvironments !== null
+        ? body.connectionEnvironments
+        : {}
       const targets = Array.isArray(body.targets) ? body.targets : []
       const kubectl = typeof body.kubectl === 'object' && body.kubectl !== null ? body.kubectl : {}
-      return deps.deploy.updateConfig({ environments, targets, kubectl }).then(() => ({
+      return deps.deploy.updateConfig({ environments, connectionEnvironments, targets, kubectl }).then(() => ({
         ok: true,
         message: '部署配置已写入 profile patch（插件将重载生效）',
       }))
+    }
+    case 'deploy.hints': {
+      if (deps.deploy?.hints === undefined) return Promise.resolve([])
+      return Promise.resolve(deps.deploy.hints.list(requireSessionId(body)))
+    }
+    case 'deploy.hint.confirm': {
+      if (deps.deploy?.hints === undefined) throw new Error('会话部署映射未接线')
+      const sessionId = requireSessionId(body)
+      const imageRepo = typeof body.imageRepo === 'string' ? body.imageRepo.trim() : ''
+      if (imageRepo === '') throw new Error('imageRepo 必填')
+      return deps.deploy.hints.confirm({
+        sessionId,
+        connection: typeof body.connection === 'string' ? body.connection : '',
+        jobName: typeof body.jobName === 'string' ? body.jobName : '',
+        appName: typeof body.appName === 'string' && body.appName !== '' ? body.appName : null,
+        imageRepo,
+        environment: typeof body.environment === 'string' && body.environment !== '' ? body.environment : null,
+        namespace: typeof body.namespace === 'string' && body.namespace !== '' ? body.namespace : null,
+        deployments: Array.isArray(body.deployments) ? body.deployments.filter((item): item is string => typeof item === 'string') : [],
+        buildNumber: typeof body.buildNumber === 'number' ? body.buildNumber : null,
+        tag: typeof body.tag === 'string' && body.tag !== '' ? body.tag : null,
+        confidence: 'confirmed',
+        learnedAt: Date.now(),
+      }).then(() => ({ ok: true }))
+    }
+    case 'deploy.hint.delete': {
+      if (deps.deploy?.hints === undefined) throw new Error('会话部署映射未接线')
+      const sessionId = requireSessionId(body)
+      const key = typeof body.jobName === 'string'
+        ? {
+            connection: typeof body.connection === 'string' ? body.connection : '',
+            jobName: body.jobName,
+            appName: typeof body.appName === 'string' && body.appName !== '' ? body.appName : null,
+          }
+        : undefined
+      return deps.deploy.hints.remove(sessionId, key).then((deleted) => ({ deleted }))
     }
     case 'deploy.facts': {
       if (deps.deploy === undefined) {
@@ -222,6 +280,7 @@ function dispatch(method: string, body: RouteBody, deps: JenkinsRoutesDeps): Pro
       }
       if (jobName === undefined) throw new Error('需要 jobName 或 triggerId')
       return deps.deploy.facts({
+        ...(typeof body.sessionId === 'string' && body.sessionId !== '' ? { sessionId: body.sessionId } : {}),
         ...(connection === undefined ? {} : { connection }),
         jobName,
         ...(buildNumber === undefined ? {} : { buildNumber }),
