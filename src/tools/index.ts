@@ -2,7 +2,8 @@
  * jenkins_* 工具注册汇总（HOST-M1-06 + M1-07）
  *
  * `registerJenkinsTools(ctx, deps)`（architecture §2.1 调用形态）：
- * 用 @deepseek-ai/dsh-tools 的 defineTool 注册全部 26 个工具
+ * 用 @deepseek-ai/dsh-tools 的 defineTool 注册全部 26 个工具（+ 配置了 deployTargets 时的
+ * 第 27 个 `jenkins_deploy_facts`，未配置则不注册）
  * （job 5 + build 12 + ops 9：队列/工作空间/结构/连接测试/连接清单），
  * 工具名前缀统一 `jenkins_*`（与 better-sidebar `sidebar_*` 命名隔离）。
  * deps 由接线方（apply/HOST-M1-05）组装：registry（连接注册表 M1-03）、
@@ -12,6 +13,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 
 import { defineBuildTools } from './builds.js'
+import { defineDeployTools } from './deploy.js'
 import { defineJobTools } from './jobs.js'
 import { defineOpsTools } from './ops.js'
 import { type JenkinsToolsDeps } from './shared.js'
@@ -28,9 +30,14 @@ export type { JenkinsToolsDeps }
  */
 export function registerJenkinsTools(ctx: Context, deps: JenkinsToolsDeps): void {
   ctx.effect(() => {
-    const disposers = [...defineJobTools(deps), ...defineBuildTools(deps), ...defineOpsTools(deps)].map((tool) =>
-      ctx.tools.register(tool),
-    )
+    // 部署事实是可选能力：未配置 deployTargets 时不注册工具（需求 §8）
+    const deployTools = deps.deploy === undefined ? [] : defineDeployTools(deps.deploy)
+    const disposers = [
+      ...defineJobTools(deps),
+      ...defineBuildTools(deps),
+      ...defineOpsTools(deps),
+      ...deployTools,
+    ].map((tool) => ctx.tools.register(tool))
     return () => {
       for (const dispose of [...disposers].reverse()) dispose()
     }

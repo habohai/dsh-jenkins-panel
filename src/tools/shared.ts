@@ -13,6 +13,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 
 import type { JenkinsClient } from '../jenkins/client.js'
+import type { DeployToolsDeps } from './deploy.js'
 import { resolveJob } from '../jenkins/resolver.js'
 import type { ConnectionRegistry, ConnectionSummary } from '../jenkins/connection.js'
 import { UNKNOWN_WORKSPACE_ID, type TriggerRecord, type TriggerRegistry } from '../jenkins/registry.js'
@@ -38,6 +39,8 @@ export interface JenkinsToolsDeps {
   workspaceOf?: (sessionId: string) => Promise<{ id: string; name: string } | undefined>
   /** 构建完成后主动通知触发会话的默认值（notifications.enabled） */
   notifyDefault?: boolean
+  /** 部署事实（可选）：配置了 deployTargets 时接线；未配置则不注册 jenkins_deploy_facts */
+  deploy?: DeployToolsDeps
   /** 创建独立 build subagent（主 agent 只拿 subagent 结果，不把构建上下文留在主会话） */
   startBuildSubagent?: (
     input: { connection?: string; jobName: string; parameters?: Record<string, unknown>; name?: string },

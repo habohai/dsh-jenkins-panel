@@ -3,6 +3,17 @@
 > 基线：`0.2.0-rc.1`，当前 `main` 已包含右侧栏面板、触发记录、失败分析与构建完成通知。
 > 本文记录“已实现 / 待实现 / 明确不做”，避免重复讨论和误实现。
 
+## 部署事实（v1，可选能力）
+
+- 需求：`docs/requirements/20261202-deploy-facts.md`（用户提出：主 agent 为回答「这次构建换了哪个镜像、生效没有、现在跑的是谁的代码」，要 4–8 次 kubectl 试错）。
+- v1 交付：`jenkins_deploy_facts` 工具 + 构建详情「部署」区块 + `deployTargets`/`kubectl` 配置 + 单测。
+- 取舍：v1 选宿主机 kubectl（零新依赖、kubeconfig 已在开发机），不选 k8s client（凭据与依赖成本高）；
+  v2 再把事实源交给流水线产物 `deploy.json`（返回结构不变，实现层隔离）。
+- rollout 结论从 Deployment status 推导（一次 `get deploy`，天然有界），不调 `rollout status` 等完成。
+- `isCurrent` 强证据 = commit 直接相等；ai-dx 的流水线仓库构建用镜像 tag 的「分支 + 时间窗口」判定，
+  证据记在 `isCurrentEvidence`，避免把流水线仓库 commit 误当成应用 commit。
+- 明确不做：集群写操作、自动重试/部署、业务功能验收、分支流向策略。
+
 ## 当前状态
 
 已完成：
@@ -26,7 +37,7 @@
 
 ```text
 lint / typecheck / test / build 通过
-502 tests
+565 tests
 ```
 
 ## P0 / P1（已完成）

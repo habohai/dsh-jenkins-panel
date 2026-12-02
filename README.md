@@ -10,7 +10,8 @@
 
 ## 功能
 
-- **AI 工具（host 半）**：26 个 `jenkins_*` 工具对模型可见——构建触发/状态/日志/历史/产物、任务搜索与智能解析（多候选停下询问）、队列/工作空间/连接测试等；触发成功自动写入触发记录注册表（持久化，跨重启保留）。
+- **部署事实（可选，默认关闭）**：配置 `deployTargets` 后新增 `jenkins_deploy_facts` 工具与构建详情「部署」区块——一次调用回答「这次构建部署到哪些 Deployment、当前镜像 tag/commit、rollout 是否生效、Pod 是否稳定、现在线上是不是我的代码」，并可选做 `git merge-base --is-ancestor` 的 ancestry 判定。只读（`kubectl get deploy/get pods`），不部署/不重启/不回滚。
+- **AI 工具（host 半）**：26 个 `jenkins_*` 工具对模型可见（配置部署目标后为 27 个）——构建触发/状态/日志/历史/产物、任务搜索与智能解析（多候选停下询问）、队列/工作空间/连接测试等；触发成功自动写入触发记录注册表（持久化，跨重启保留）。
 - **右侧栏面板（client 半）**：接入 dsh 官方右侧栏，含总览（默认当前会话及其直接 subagent 的构建记录；可切换全部会话；状态过滤实时刷新）、任务（多连接切换 + 多层级折叠树 + 搜索）、构建详情（日志 tail/分段/自动跟随、产物下载、工作空间清理、取消 / 强制终止）。
 - **失败自动分析**：对话触发的构建失败（FAILURE）后，自动向触发会话回推一条分析任务书，由会话内 AI 只读排查日志并输出结构化失败总结（结论 / 关键报错 / 可能原因 / 修复建议）。可在配置中关闭。
 - **构建完成主动通知**：插件触发的构建成功后默认主动回推触发会话一条短通知（任务、应用、版本、耗时、链接），模型可直接结束 turn，无需 sleep/轮询；`notify=false` 可对单次触发关闭。失败默认仍走自动分析，避免重复唤醒。
@@ -21,6 +22,43 @@
 - **连接与凭据**：多 Jenkins 连接管理走 dsh 官方设置页分区；每连接 Token 存 dsh 凭据服务（credential-ref），明文不落配置。
 - **通知配置**：插件页可开关总通知、成功/失败/取消/开始，配置开始阈值与 debounce；离线通知按指数退避重试。
 - **插件页配置（dsh 0.2.0+）**：在 dsh 插件管理页可直接查看并配置本插件（`plugins.bundle.config` / `plugins.row.config` 槽位）——连接管理、默认连接、失败自动分析开关，与设置页卡片同源同款；配置持久化到 profile patch（经宿主 ConfigEditor 校验/持久化）。
+
+## 部署事实（可选）
+
+默认关闭；未配置时不注册 `jenkins_deploy_facts`、面板不显示部署区块，现有 26 个工具行为不变。
+配置必须**显式**写映射，绝不从 `app_name` 推导 Deployment 名（ai-dx 实例：`app_name=taichu-studio`
+部署的是 `kubeflow-dashboard`，镜像仓库是 `taichu-studio`；`app_name=taichu-web-new` 部署
+`taichu-web-new`，镜像仓库却是 `taichu-web`）：
+
+```jsonc
+{
+  "deployTargets": [
+    {
+      "connection": "ai-dx",
+      "jobName": "ai-dx",
+      "appNameParam": "app_name",
+      "matches": { "appName": "taichu-studio" },
+      "targets": [{ "namespace": "infra", "deployment": "kubeflow-dashboard" }],
+      "repoPath": "/Users/me/code/ai-platform/taichu-studio"
+    },
+    {
+      "connection": "ai-dx",
+      "jobName": "ai-dx",
+      "matches": { "appName": "taichu-web-new" },
+      "targets": [{ "namespace": "infra", "deployment": "taichu-web-new" }]
+    }
+  ],
+  "kubectl": { "binary": "kubectl", "kubeconfig": "", "timeoutMs": 8000 }
+}
+```
+
+- 只读白名单：`get deploy` / `get pods` / `rollout status`；namespace/Deployment 走 DNS-1123 校验，
+  参数数组直传 `execFile`，不拼 shell；
+- 超时不抛错：返回部分结果 + `warnings`（如 VPN / kubeconfig / 权限问题）；
+- `isCurrent` 判定：镜像 commit 与构建 commit 直接相等为强证据；ai-dx 这类「流水线仓库」构建
+  （Git BuildData 记的是流水线仓库 commit）则用镜像 tag 的分支 + 时间窗口判定，证据写在
+  `isCurrentEvidence`；
+- ancestry 只跑 `git merge-base --is-ancestor`，不 fetch、不切分支、不改工作区。
 
 ## 安装
 
@@ -61,6 +99,10 @@ npm install github:developerdh/dsh-jenkins-panel
 | `notifications.onStarted` | `true` | 排队超过阈值后回推构建开始 |
 | `notifications.startedThresholdMs` | `30000` | 开始通知的排队阈值 |
 | `notifications.debounceMs` | `2000` | 同一会话内多构建完成通知的合并窗口 |
+| `deployTargets` | `[]` | 构建 → 部署目标映射；为空时部署事实能力关闭 |
+| `kubectl.binary` | `kubectl` | kubectl 可执行文件路径 |
+| `kubectl.kubeconfig` | `""` | 可选 kubeconfig 路径（空 = 宿主机默认 context） |
+| `kubectl.timeoutMs` | `8000` | 单次 kubectl 超时 |
 
 ## 触发与通知行为
 

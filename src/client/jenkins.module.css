@@ -1398,6 +1398,119 @@ body[data-ds-dark-theme] {
   user-select: text;
 }
 
+.jenkins_deploy {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--dsh-border);
+  border-radius: 8px;
+  background: var(--dsh-bg-subtle, transparent);
+  font-size: 11px;
+}
+
+.jenkins_deployHead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.jenkins_deployTitle {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.jenkins_deployRow {
+  padding: 6px 0;
+  border-top: 1px solid var(--dsh-border);
+}
+
+.jenkins_deployRow:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.jenkins_deployTop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.jenkins_deployName {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jenkins_deployBadge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.jenkins_deployOk {
+  color: var(--dsh-st-ok, #2f9e44);
+  background: color-mix(in srgb, var(--dsh-st-ok, #2f9e44) 14%, transparent);
+}
+
+.jenkins_deployRun {
+  color: var(--dsh-st-run, #1c7ed6);
+  background: color-mix(in srgb, var(--dsh-st-run, #1c7ed6) 14%, transparent);
+}
+
+.jenkins_deployFail {
+  color: var(--dsh-st-fail, #e03131);
+  background: color-mix(in srgb, var(--dsh-st-fail, #e03131) 14%, transparent);
+}
+
+.jenkins_deployUnknown {
+  color: var(--dsh-text-3);
+  background: color-mix(in srgb, var(--dsh-text-3) 14%, transparent);
+}
+
+.jenkins_deployCurrent {
+  flex: none;
+  color: var(--dsh-text-3);
+}
+
+.jenkins_deployImage {
+  margin-top: 3px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jenkins_deployImage code {
+  font-family: var(--dsh-font-mono, monospace);
+  font-size: 10px;
+  user-select: text;
+}
+
+.jenkins_deployMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 3px;
+  color: var(--dsh-text-3);
+  font-size: 10px;
+}
+
+.jenkins_deployWarn {
+  color: var(--dsh-st-warn, #f08c00);
+}
+
+.jenkins_deployWarnings {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: var(--dsh-text-3);
+  font-size: 10px;
+}
+
 .jenkins_queueWhy {
   flex: 0 1 auto;
   min-width: 0;

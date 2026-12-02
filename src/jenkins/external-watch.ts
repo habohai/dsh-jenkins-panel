@@ -4,12 +4,16 @@
  * 以 source='external'、session='external' 补入总览；不发送通知、不做失败自动分析。
  */
 import type { JenkinsClient } from './client.js'
+import { buildParamsOf } from './build-meta.js'
 import { triggerUserOf } from './cause.js'
 import type { BuildInfo } from './types.js'
 import type { TriggerRecord, TriggerRegistry, TriggerStatus } from './registry.js'
 import { UNKNOWN_WORKSPACE_ID } from './registry.js'
 
 export const EXTERNAL_SESSION_ID = 'dsh-jenkins-panel:external'
+
+/** 兼容既有导入点（实现已迁到 build-meta.ts） */
+export { buildParamsOf }
 const MAX_IMPORTS_PER_JOB = 20
 /** 给插件触发记录落盘留出时间，避免把刚触发的构建误判为外部。
  * 大部分服务 1 分钟内完成，90s 会让外部构建延迟到下一轮才可见；15s 足够覆盖记录落盘，
@@ -30,18 +34,10 @@ export interface ExternalWatch {
   scan(): Promise<number>
 }
 
-/** 从 ParametersAction 还原构建参数（外部构建没有触发工具入参）。 */
-export function buildParamsOf(info: BuildInfo | null | undefined): Record<string, unknown> {
-  const params: Record<string, unknown> = {}
-  for (const action of info?.actions ?? []) {
-    for (const p of action.parameters ?? []) {
-      if (typeof p.name === 'string' && p.name !== '') params[p.name] = p.value
-    }
-  }
-  return params
-}
-
-/** 回填历史记录缺失的 Jenkins 触发用户/外部构建参数（启动/扫描共用）。 */
+/**
+ * 回填历史记录缺失的 Jenkins 触发用户 / 外部构建参数（启动与每轮扫描共用）。
+ * 失败（构建已被 Jenkins 清理而 404）同样标记 `metaResolved`，避免每轮重复请求。
+ */
 export async function backfillTriggerMeta(
   registry: TriggerRegistry,
   getClient: (connection?: string) => Promise<JenkinsClient>,
@@ -57,33 +53,23 @@ export async function backfillTriggerMeta(
     )
     .slice(0, limit)
   for (const record of missing) {
-    let changed = true
     record.metaResolved = true
     try {
       const client = await getClient(record.connection)
-      const details = await client.getBuildInfo(record.jobName, record.buildNumber)
+      const details = await client.getBuildInfo(record.jobName, record.buildNumber as number)
       const user = triggerUserOf(details)
-      if (user !== undefined && record.triggerUser !== user) {
-        record.triggerUser = user
-        changed = true
-      }
+      if (user !== undefined) record.triggerUser = user
       if (record.source === 'external' && Object.keys(record.params).length === 0) {
         const params = buildParamsOf(details)
-        if (Object.keys(params).length > 0) {
-          record.params = params
-          changed = true
-        }
+        if (Object.keys(params).length > 0) record.params = params
       }
-      if (changed) await registry.save()
     } catch {
-      // 构建已被 Jenkins 清理（404）或瞬时失败：只记 metaResolved，避免每轮重复请求
+      // 构建已被清理（404）或瞬时失败：保留旧字段，但不再每轮重试
     }
-    if (changed) {
-      try {
-        await registry.save()
-      } catch {
-        // 写盘失败不影响扫描/启动
-      }
+    try {
+      await registry.save()
+    } catch {
+      // 写盘失败不影响扫描/启动
     }
   }
 }
