@@ -62,7 +62,11 @@ deployment.apps/kubeflow-dashboard configured        ← 服务清单直接来�
 但 tag 更旧的服务（回答「谁没跟上 / 现在跑的是谁的代码」）。
 
 面板「设置 → Jenkins 连接 → 部署环境」只编辑环境 / 连接映射 / kubectl；候选确认在构建详情的
-「部署」区块里完成。
+「部署」区块里完成。当前运行环境若没有 `configEditor` 服务，保存会退回写成
+`<DSH_HOME>/dsh-jenkins-panel/deploy.json` 并即时生效（下次启动自动加载）。
+
+构建已被 Jenkins 清理（Discard old builds）时，`jenkins_deploy_facts` 返回 `configured=false` +
+明确告警，不抛 404。
 
 ## 安装
 
