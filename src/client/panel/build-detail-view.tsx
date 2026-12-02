@@ -598,6 +598,9 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
     <div className="jenkins_deploy" data-dsh-jenkins-panel-deploy="">
       <div className="jenkins_deployHead">
         <span className="jenkins_deployTitle">部署</span>
+        {deployFacts.environment !== null && (
+          <span className="jenkins_deployMeta">环境 {deployFacts.environment}</span>
+        )}
         {deployFacts.build?.commit !== null && deployFacts.build?.commit !== undefined && (
           <span className="jenkins_deployMeta">本次构建 {deployFacts.build.commit}</span>
         )}
@@ -629,6 +632,16 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
           </div>
         </div>
       ))}
+      {deployFacts.siblings.length > 0 && (
+        <div className="jenkins_deployMeta" data-dsh-jenkins-panel-deploy-siblings="">
+          <span className="jenkins_originKey">同仓库其它服务</span>
+          {deployFacts.siblings.map((sibling) => (
+            <span key={`${sibling.namespace}/${sibling.deployment}`} title={sibling.image}>
+              {sibling.deployment}@{sibling.tag === '' ? '未知' : sibling.tag}
+            </span>
+          ))}
+        </div>
+      )}
       {deployFacts.ancestry !== undefined && (
         <div className="jenkins_deployMeta">
           <span>

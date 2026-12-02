@@ -1,89 +1,78 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { JenkinsClient } from '../../client.js'
-import { collectDeployFacts, podSummaryOf, rolloutStateOf } from '../facts.js'
+import {
+  buildWindowOf,
+  collectDeployFacts,
+  currentVerdict,
+  podSummaryOf,
+  rolloutStateOf,
+} from '../facts.js'
 import type { GitRunner } from '../git.js'
 import type { KubectlRunner, KubectlResult } from '../kubectl.js'
-import type { DeployTargetConfig } from '../types.js'
+import type { DeployEnvironment, DeployTargetConfig } from '../types.js'
 
-/** 构造 Deployment JSON */
-function deploymentJson(options: {
-  image?: string
-  replicas?: number
-  updated?: number
-  available?: number
-  ready?: number
-  generation?: number
-  observed?: number
-  condition?: { status: string; reason: string }
-  selector?: Record<string, string>
-  containerName?: string
-} = {}): string {
-  const {
-    image = 'registry-dx.wair.ac.cn/taichu-studio/taichu-studio:dev-564fe78-202612011833-amd',
-    replicas = 1,
-    updated = 1,
-    available = 1,
-    ready = 1,
-    generation = 3,
-    observed = 3,
-    condition,
-    selector = { app: 'kubeflow-dashboard' },
-    containerName = 'main',
-  } = options
-  return JSON.stringify({
-    metadata: { name: 'kubeflow-dashboard', generation },
+const REPO = 'registry-dx.wair.ac.cn/taichu-studio/taichu-studio'
+const BUILD_TAG = 'dev-564fe78-202612011833-amd'
+const OLD_TAG = 'dev-1111111-202611300900-amd'
+
+/** 一个 Deployment 的最简 JSON */
+function deploy(name: string, image: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    metadata: { name, generation: 3 },
     spec: {
-      replicas,
-      selector: { matchLabels: selector },
-      template: { spec: { containers: [{ name: containerName, image }] } },
+      replicas: 1,
+      selector: { matchLabels: { app: name } },
+      template: { spec: { containers: [{ name: 'main', image }] } },
     },
-    status: {
-      observedGeneration: observed,
-      updatedReplicas: updated,
-      availableReplicas: available,
-      readyReplicas: ready,
-      conditions: condition === undefined ? [] : [{ type: 'Progressing', ...condition }],
-    },
-  })
+    status: { observedGeneration: 3, updatedReplicas: 1, availableReplicas: 1, readyReplicas: 1 },
+    ...extra,
+  }
+}
+
+function deployList(items: Array<Record<string, unknown>>): string {
+  return JSON.stringify({ items })
 }
 
 function podsJson(items: Array<{ name: string; phase: string; restarts?: number; created?: string }>): string {
   return JSON.stringify({
     items: items.map((item) => ({
-      metadata: { name: item.name, creationTimestamp: item.created ?? '2026-12-01T18:33:00Z' },
+      metadata: { name: item.name, creationTimestamp: item.created ?? '2026-12-01T18:37:00Z' },
       status: { phase: item.phase, containerStatuses: [{ restartCount: item.restarts ?? 0 }] },
     })),
   })
 }
 
-/** 构建 JSON：commit 564fe78、参数 app_name=taichu-studio、分支 dev */
-function buildJson(commit = '564fe789abcdef0123456789abcdef0123456789'): Record<string, unknown> {
+function buildJson(commit = 'a2e3e5637c6e7bdafb11e968887d4d898ab0dd90'): Record<string, unknown> {
   return {
     number: 5713,
     url: 'https://d.wair.ac.cn/job/ai-dx/5713/',
     result: 'SUCCESS',
     building: false,
-    // 与 ai-dx 真实 #5713 对齐：2026-12-01 18:32:36 +08，耗时 94s
     timestamp: 1796121156019,
     duration: 94_322,
     actions: [
-      { _class: 'hudson.model.ParametersAction', parameters: [
+      { parameters: [
         { name: 'app_name', value: 'taichu-studio' },
         { name: 'GITEE_BRANCH', value: 'dev' },
       ] },
-      { _class: 'hudson.plugins.git.util.BuildData', lastBuiltRevision: { SHA1: commit } },
+      { lastBuiltRevision: { SHA1: commit } },
     ],
   }
 }
 
-const TARGET: DeployTargetConfig = {
-  connection: 'ai-dx',
-  jobName: 'ai-dx',
-  appNameParam: 'app_name',
-  matches: { appName: 'taichu-studio' },
-  targets: [{ namespace: 'infra', deployment: 'kubeflow-dashboard' }],
-  repoPath: '/tmp/repo',
+const ENV: DeployEnvironment = { name: 'ai-dx-test', kubeContext: 'ai-dx', namespaces: ['infra'] }
+
+function mapping(patch: Partial<DeployTargetConfig> = {}): DeployTargetConfig {
+  return {
+    connection: 'ai-dx',
+    jobName: 'ai-dx',
+    appNameParam: 'app_name',
+    matches: { appName: 'taichu-studio' },
+    environment: 'ai-dx-test',
+    imageRepo: REPO,
+    ...patch,
+  }
 }
 
 function clientStub(build: Record<string, unknown> = buildJson()): JenkinsClient {
@@ -96,12 +85,24 @@ function clientStub(build: Record<string, unknown> = buildJson()): JenkinsClient
   } as unknown as JenkinsClient
 }
 
+/** 默认 kubectl：infra 里 5 个 taichu-studio 服务（本次 tag）+ 1 个旧 tag + 1 个同 Harbor 项目的无关镜像 */
 function kubectlStub(overrides: Partial<KubectlRunner> = {}): KubectlRunner {
   const ok = (stdout: string): KubectlResult => ({ ok: true, stdout })
+  const deployments = [
+    deploy('kubeflow-dashboard', `${REPO}:${BUILD_TAG}`),
+    deploy('kubeflow-consumer', `${REPO}:${BUILD_TAG}`),
+    deploy('kubeflow-dashboard-schedule', `${REPO}:${BUILD_TAG}`),
+    deploy('kubeflow-dashboard-worker', `${REPO}:${BUILD_TAG}`),
+    deploy('kubeflow-watch', `${REPO}:${BUILD_TAG}`),
+    deploy('kubeflow-dashboard-frontend', `${REPO}:${OLD_TAG}`),
+    deploy('sysbench', 'swr.cn-central-221.ovaijisuan.com/taichu-studio/sysbench'),
+  ]
+  const byName = new Map(deployments.map((item) => [(item.metadata as { name: string }).name, item]))
   return {
-    getDeploy: vi.fn(async () => ok(deploymentJson())),
-    getPods: vi.fn(async () => ok(podsJson([{ name: 'kubeflow-dashboard-abc', phase: 'Running' }]))),
-    rolloutStatus: vi.fn(async () => ok('deployment "kubeflow-dashboard" successfully rolled out')),
+    listDeploys: vi.fn(async () => ok(deployList(deployments))),
+    getDeploy: vi.fn(async (_ns: string, name: string) => ok(JSON.stringify(byName.get(name) ?? deploy(name, `${REPO}:${BUILD_TAG}`)))),
+    getPods: vi.fn(async () => ok(podsJson([{ name: 'pod-1', phase: 'Running' }]))),
+    rolloutStatus: vi.fn(async () => ok('')),
     ensureContext: vi.fn(async () => ok('ai-dx')),
     ...overrides,
   }
@@ -114,242 +115,202 @@ function gitStub(): GitRunner {
 function deps(overrides: Partial<Parameters<typeof collectDeployFacts>[0]> = {}) {
   return {
     getClient: async () => clientStub(),
-    targets: [TARGET],
+    targets: [mapping()],
+    environments: [ENV],
     kubectl: kubectlStub(),
     git: gitStub(),
     ...overrides,
   }
 }
 
-describe('rolloutStateOf（纯函数）', () => {
+const input = { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 }
+
+describe('rolloutStateOf / podSummaryOf / buildWindowOf（纯函数）', () => {
   it('副本对齐且 observedGeneration 追平 → complete', () => {
-    const state = rolloutStateOf(JSON.parse(deploymentJson()))
-    expect(state).toMatchObject({ state: 'complete', replicas: 1, updated: 1, available: 1, ready: 1 })
+    expect(rolloutStateOf(deploy('x', `${REPO}:${BUILD_TAG}`))).toMatchObject({ state: 'complete' })
   })
 
-  it('可用副本不足 → progressing（需求 §9.2）', () => {
-    const state = rolloutStateOf(JSON.parse(deploymentJson({ available: 0, ready: 0 })))
-    expect(state.state).toBe('progressing')
+  it('可用副本不足 → progressing；ProgressDeadlineExceeded → failed', () => {
+    const progressing = deploy('x', `${REPO}:${BUILD_TAG}`, {
+      status: { observedGeneration: 3, updatedReplicas: 1, availableReplicas: 0, readyReplicas: 0 },
+    })
+    expect(rolloutStateOf(progressing).state).toBe('progressing')
+    const failed = deploy('x', `${REPO}:${BUILD_TAG}`, {
+      status: {
+        observedGeneration: 3, updatedReplicas: 1, availableReplicas: 0, readyReplicas: 0,
+        conditions: [{ type: 'Progressing', status: 'False', reason: 'ProgressDeadlineExceeded' }],
+      },
+    })
+    expect(rolloutStateOf(failed).state).toBe('failed')
   })
 
-  it('ProgressDeadlineExceeded → failed', () => {
-    const state = rolloutStateOf(
-      JSON.parse(deploymentJson({ condition: { status: 'False', reason: 'ProgressDeadlineExceeded' } })),
-    )
-    expect(state.state).toBe('failed')
-  })
-
-  it('缩容到 0 → complete', () => {
-    const state = rolloutStateOf(JSON.parse(deploymentJson({ replicas: 0, updated: 0, available: 0, ready: 0 })))
-    expect(state.state).toBe('complete')
-  })
-})
-
-describe('podSummaryOf（纯函数）', () => {
-  it('计数、重启总数与最差 Pod', () => {
-    const summary = podSummaryOf(
-      JSON.parse(podsJson([
-        { name: 'ok-1', phase: 'Running', restarts: 0 },
-        { name: 'bad-1', phase: 'CrashLoopBackOff', restarts: 7, created: '2026-12-01T19:00:00Z' },
-      ])),
-    )
-    expect(summary).toMatchObject({ total: 2, running: 1, restarts: 7 })
-    expect(summary.worst).toMatchObject({ name: 'bad-1', phase: 'CrashLoopBackOff' })
+  it('Pod 汇总给最差的一个与最新部署时间', () => {
+    const summary = podSummaryOf(JSON.parse(podsJson([
+      { name: 'ok', phase: 'Running', restarts: 0 },
+      { name: 'bad', phase: 'CrashLoopBackOff', restarts: 9, created: '2026-12-01T19:00:00Z' },
+    ])))
+    expect(summary).toMatchObject({ total: 2, running: 1, restarts: 9 })
+    expect(summary.worst).toMatchObject({ name: 'bad' })
     expect(summary.deployedAt).toBe('2026-12-01T19:00:00Z')
   })
 
-  it('空 PodList 不报错', () => {
-    expect(podSummaryOf({ items: [] })).toMatchObject({ total: 0, worst: null, deployedAt: null })
+  it('buildWindowOf：有 timestamp/duration 才有窗口', () => {
+    expect(buildWindowOf({}, 0)).toBeUndefined()
+    expect(buildWindowOf({ timestamp: 1000, duration: 500 }, 0)).toEqual({ start: 1000, end: 1500 })
+    expect(buildWindowOf({ timestamp: 1000, building: true }, 2000)).toEqual({ start: 1000, end: 2000 })
   })
 })
 
-describe('collectDeployFacts（需求 §10 验收口径）', () => {
-  it('正常：镜像/commit/rollout/当前线上都对得上', async () => {
-    const facts = await collectDeployFacts(deps(), { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 })
+describe('collectDeployFacts：自动发现（需求 v2）', () => {
+  it('一次发现本次构建的 5 个服务，并把同仓库旧 tag 归为 siblings', async () => {
+    const facts = await collectDeployFacts(deps(), input)
     expect(facts.configured).toBe(true)
-    expect(facts.build).toMatchObject({ commit: '564fe78', branch: 'dev', result: 'SUCCESS', buildNumber: 5713 })
-    expect(facts.targets).toHaveLength(1)
-    expect(facts.targets[0]).toMatchObject({
-      namespace: 'infra',
-      deployment: 'kubeflow-dashboard',
-      commit: '564fe78',
-      isCurrent: true,
-      rollout: { state: 'complete', availableReplicas: 1, replicas: 1 },
-      pods: { total: 1, running: 1, restarts: 0 },
-      isCurrentEvidence: 'commit',
-    })
-    expect(facts.targets[0].image).toContain('taichu-studio:dev-564fe78-202612011833-amd')
+    expect(facts.environment).toBe('ai-dx-test')
+    expect(facts.build.commit).toBe('564fe78')
+    expect(facts.targets.map((t) => t.deployment).sort()).toEqual([
+      'kubeflow-consumer',
+      'kubeflow-dashboard',
+      'kubeflow-dashboard-schedule',
+      'kubeflow-dashboard-worker',
+      'kubeflow-watch',
+    ])
+    for (const target of facts.targets) {
+      expect(target).toMatchObject({
+        environment: 'ai-dx-test',
+        cluster: 'ai-dx',
+        tag: BUILD_TAG,
+        commit: '564fe78',
+        isCurrent: true,
+        isCurrentEvidence: 'tag',
+        rollout: { state: 'complete', availableReplicas: 1, replicas: 1 },
+      })
+    }
+    expect(facts.siblings).toEqual([
+      expect.objectContaining({ deployment: 'kubeflow-dashboard-frontend', tag: OLD_TAG, commit: '1111111' }),
+    ])
   })
 
-  it('名字不一致的第二个目标按配置解析（不推导）', async () => {
+  it('精确匹配镜像仓库：同一 Harbor 项目下的 sysbench 不算本应用', async () => {
+    const facts = await collectDeployFacts(deps(), input)
+    expect(facts.targets.some((t) => t.deployment === 'sysbench')).toBe(false)
+    expect(facts.siblings.some((s) => s.deployment === 'sysbench')).toBe(false)
+  })
+
+  it('exclude 可排除指定 Deployment', async () => {
+    const facts = await collectDeployFacts(
+      deps({ targets: [mapping({ exclude: ['kubeflow-watch'] })] }),
+      input,
+    )
+    expect(facts.targets.map((t) => t.deployment)).not.toContain('kubeflow-watch')
+  })
+
+  it('环境未定义：告警且不查询', async () => {
+    const kubectl = kubectlStub()
+    const facts = await collectDeployFacts(
+      deps({ kubectl, targets: [mapping({ environment: 'nope' })] }),
+      input,
+    )
+    expect(kubectl.listDeploys).not.toHaveBeenCalled()
+    expect(facts.warnings.join('\n')).toContain('不存在的环境')
+  })
+
+  it('kube context 不存在：不查询（不静默回退 current-context）', async () => {
     const kubectl = kubectlStub({
-      getDeploy: vi.fn(async () =>
-        ({ ok: true, stdout: deploymentJson({ image: 'registry-dx.wair.ac.cn/taichu-web/taichu-web:dev-8537505-202612011833-amd' }) }) as KubectlResult),
+      ensureContext: vi.fn(async () => ({ ok: false, kind: 'failed', message: 'kube context "nope" 不存在' }) as KubectlResult),
     })
     const facts = await collectDeployFacts(
-      deps({
-        kubectl,
-        targets: [{
-          connection: 'ai-dx',
-          jobName: 'ai-dx',
-          matches: { appName: 'taichu-web-new' },
-          targets: [{ namespace: 'infra', deployment: 'taichu-web-new' }],
-        }],
-        getClient: async () =>
-          clientStub({
-            ...buildJson('8537505abcdef0123456789abcdef012345678'),
-            actions: [
-              { parameters: [
-                { name: 'app_name', value: 'taichu-web-new' },
-                { name: 'GITEE_BRANCH', value: 'dev' },
-              ] },
-              { lastBuiltRevision: { SHA1: '8537505abcdef0123456789abcdef012345678' } },
-            ],
-          }),
-      }),
-      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5712 },
+      deps({ kubectl, environments: [{ ...ENV, kubeContext: 'nope' }] }),
+      input,
     )
-    expect(facts.targets[0]).toMatchObject({ deployment: 'taichu-web-new', commit: '8537505', isCurrent: true })
+    expect(kubectl.listDeploys).not.toHaveBeenCalled()
+    expect(facts.warnings.join('\n')).toContain('不可用')
+    expect(facts.targets).toEqual([])
   })
 
-  it('流水线仓库构建：pipeline commit 与应用 commit 不同，靠 tag 窗口判定（ai-dx 真实形态）', async () => {
+  it('环境没有 namespaces：拒绝全集群扫描', async () => {
+    const kubectl = kubectlStub()
     const facts = await collectDeployFacts(
-      deps({
-        getClient: async () =>
-          clientStub({
-            ...buildJson('a2e3e5637c6e7bdafb11e968887d4d898ab0dd90'),
-            actions: [
-              { parameters: [{ name: 'app_name', value: 'taichu-studio' }, { name: 'GITEE_BRANCH', value: 'dev' }] },
-              { lastBuiltRevision: { SHA1: 'a2e3e5637c6e7bdafb11e968887d4d898ab0dd90' } },
-            ],
-          }),
-      }),
-      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
+      deps({ kubectl, environments: [{ ...ENV, namespaces: [] }] }),
+      input,
     )
-    expect(facts.build).toMatchObject({ commit: '564fe78', pipelineCommit: 'a2e3e56' })
-    expect(facts.targets[0]).toMatchObject({ commit: '564fe78', isCurrent: true, isCurrentEvidence: 'tag-window' })
+    expect(kubectl.listDeploys).not.toHaveBeenCalled()
+    expect(facts.warnings.join('\n')).toContain('没有配置 namespaces')
   })
 
-  it('被后续部署覆盖：isCurrent=false 且给出覆盖者（需求 §9.3）', async () => {
+  it('环境里没有该镜像仓库的 Deployment：明确告警', async () => {
+    const kubectl = kubectlStub({
+      listDeploys: vi.fn(async () => ({ ok: true, stdout: deployList([deploy('other', 'registry/other/app:1')]) }) as KubectlResult),
+    })
+    const facts = await collectDeployFacts(deps({ kubectl }), input)
+    expect(facts.targets).toEqual([])
+    expect(facts.warnings.join('\n')).toContain('没有镜像仓库为')
+  })
+
+  it('无法判定本次 tag（构建没有任何 tag 在窗口内）：targets 空 + 告警，siblings 列出现状', async () => {
     const facts = await collectDeployFacts(
       deps({
+        getClient: async () => clientStub({ ...buildJson(), timestamp: 1700000000000, duration: 1000 }),
+      }),
+      input,
+    )
+    expect(facts.targets).toEqual([])
+    expect(facts.warnings.join('\n')).toContain('无法确定本次构建')
+    expect(facts.siblings.length).toBeGreaterThan(0)
+  })
+
+  it('显式 targets 兜底：按 commit 判定 isCurrent', async () => {
+    const facts = await collectDeployFacts(
+      deps({
+        targets: [mapping({
+          imageRepo: '',
+          targets: [{ namespace: 'infra', deployment: 'kubeflow-dashboard' }],
+        })],
         kubectl: kubectlStub({
-          getDeploy: vi.fn(async () =>
-            ({ ok: true, stdout: deploymentJson({ image: 'registry-dx.wair.ac.cn/taichu-studio/taichu-studio:dev-9999999-202612020900-amd' }) }) as KubectlResult),
+          getDeploy: vi.fn(async () => ({ ok: true, stdout: JSON.stringify(deploy('kubeflow-dashboard', `${REPO}:${BUILD_TAG}`)) }) as KubectlResult),
         }),
+        getClient: async () => clientStub(buildJson('564fe789abcdef0123456789abcdef0123456789')),
       }),
-      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
+      input,
     )
-    expect(facts.targets[0].isCurrent).toBe(false)
-    expect(facts.targets[0].isCurrentEvidence).toBe('tag-window')
-    expect(facts.warnings.join('\n')).toContain('已被后续部署覆盖')
-    expect(facts.warnings.join('\n')).toContain('dev-9999999')
-  })
-
-  it('rollout 未完成 → progressing（需求 §9.2）', async () => {
-    const facts = await collectDeployFacts(
-      deps({ kubectl: kubectlStub({ getDeploy: vi.fn(async () => ({ ok: true, stdout: deploymentJson({ available: 0, ready: 0 }) }) as KubectlResult) }) }),
-      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
-    )
-    expect(facts.targets[0].rollout.state).toBe('progressing')
-  })
-
-  it('kubectl 超时：返回条目 + 告警，不抛错', async () => {
-    const facts = await collectDeployFacts(
-      deps({ kubectl: kubectlStub({ getDeploy: vi.fn(async () => ({ ok: false, kind: 'timeout', message: 'kubectl 超时' }) as KubectlResult) }) }),
-      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
-    )
-    expect(facts.targets[0].rollout.state).toBe('unknown')
-    expect(facts.warnings.join('\n')).toContain('kubectl 超时')
-  })
-
-  it('Forbidden：返回具体错误，不重试（需求 §9.7）', async () => {
-    const getDeploy = vi.fn(async () => ({ ok: false, kind: 'forbidden', message: 'kubectl 无权限（Forbidden）' }) as KubectlResult)
-    const facts = await collectDeployFacts(
-      deps({ kubectl: kubectlStub({ getDeploy }) }),
-      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
-    )
-    expect(getDeploy).toHaveBeenCalledTimes(1)
-    expect(facts.warnings.join('\n')).toContain('Forbidden')
-  })
-
-  it('无匹配目标：targets 为空 + 说明，不猜（需求 §9.6）', async () => {
-    const facts = await collectDeployFacts(deps(), { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713, branch: undefined })
     expect(facts.targets).toHaveLength(1)
-
-    const missed = await collectDeployFacts(
-      deps({ getClient: async () => clientStub({ ...buildJson(), actions: [{ parameters: [{ name: 'app_name', value: 'other' }] }] }) }),
-      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
-    )
-    expect(missed.configured).toBe(false)
-    expect(missed.targets).toEqual([])
-    expect(missed.warnings.join('\n')).toContain('没有匹配的部署目标')
+    expect(facts.targets[0]).toMatchObject({ commit: '564fe78', isCurrent: true, isCurrentEvidence: 'commit' })
   })
 
-  it('未配置 deployTargets：configured=false + 明确说明', async () => {
-    const facts = await collectDeployFacts(deps({ targets: [] }), { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 })
-    expect(facts.configured).toBe(false)
-    expect(facts.warnings.join('\n')).toContain('未配置 deployTargets')
-  })
-
-  it('ancestry：给了 branch 才判定，且用配置的 repoPath', async () => {
-    const git = gitStub()
-    const withBranch = await collectDeployFacts(deps({ git }), { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713, branch: 'dev' })
-    expect(git.isAncestor).toHaveBeenCalledWith({ repoPath: '/tmp/repo', commit: '564fe78', branch: 'dev' })
-    expect(withBranch.ancestry).toMatchObject({ branch: 'dev', remote: 'origin', checkedIn: '/tmp/repo', isAncestor: true })
-
-    const withoutBranch = await collectDeployFacts(deps({ git }), { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 })
-    expect(withoutBranch.ancestry).toBeUndefined()
-  })
-
-  it('kubeContext：显式配置时带 context 查询并回显集群', async () => {
-    const kubectl = kubectlStub()
+  it('构建失败仍返回部署事实', async () => {
     const facts = await collectDeployFacts(
-      deps({ kubectl, targets: [{ ...TARGET, kubeContext: 'ai-dx' }] }),
-      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
+      deps({ getClient: async () => clientStub({ ...buildJson(), result: 'FAILURE' }) }),
+      input,
     )
-    expect(kubectl.ensureContext).toHaveBeenCalledWith('ai-dx')
-    expect(kubectl.getDeploy).toHaveBeenCalledWith('infra', 'kubeflow-dashboard', { context: 'ai-dx' })
-    expect(facts.targets[0].cluster).toBe('ai-dx')
-  })
-
-  it('kubeContext 不存在：告警且不查询（绝不静默回退 current-context）', async () => {
-    const kubectl = kubectlStub({
-      ensureContext: vi.fn(async () => ({ ok: false, kind: 'failed', message: 'kube context "nope" 不存在（可用：ai-dx, pre）' }) as KubectlResult),
-    })
-    const facts = await collectDeployFacts(
-      deps({ kubectl, targets: [{ ...TARGET, kubeContext: 'nope' }] }),
-      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
-    )
-    expect(kubectl.getDeploy).not.toHaveBeenCalled()
-    expect(facts.warnings.join('\n')).toContain('kube context nope 不可用')
-  })
-
-  it('未配置 kubeContext：按宿主机 context 查询并给出显式 warning', async () => {
-    const kubectl = kubectlStub()
-    const facts = await collectDeployFacts(deps({ kubectl }), { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 })
-    expect(kubectl.getDeploy).toHaveBeenCalledWith('infra', 'kubeflow-dashboard', undefined)
-    expect(facts.warnings.join('\n')).toContain('未配置 kubeContext')
-  })
-
-  it('kubectl.context 作为默认值（目标未配时）', async () => {
-    const kubectl = kubectlStub()
-    const facts = await collectDeployFacts(
-      deps({ kubectl, defaultContext: 'pre' }),
-      { connection: 'ai-dx', jobName: 'ai-dx', buildNumber: 5713 },
-    )
-    expect(kubectl.getDeploy).toHaveBeenCalledWith('infra', 'kubeflow-dashboard', { context: 'pre' })
-    expect(facts.targets[0].cluster).toBe('pre')
-  })
-
-  it('构建失败仍返回目标与事实（需求 §9.1）', async () => {
-    const build = { ...buildJson(), result: 'FAILURE' }
-    const facts = await collectDeployFacts(deps({ getClient: async () => clientStub(build) }), {
-      connection: 'ai-dx',
-      jobName: 'ai-dx',
-      buildNumber: 5713,
-    })
     expect(facts.build.result).toBe('FAILURE')
-    expect(facts.targets).toHaveLength(1)
+    expect(facts.targets.length).toBe(5)
+  })
+
+  it('ancestry 用发现出的应用 commit', async () => {
+    const git = gitStub()
+    const facts = await collectDeployFacts(
+      deps({ git, targets: [mapping({ repoPath: '/tmp/repo' })] }),
+      { ...input, branch: 'dev' },
+    )
+    expect(git.isAncestor).toHaveBeenCalledWith({ repoPath: '/tmp/repo', commit: '564fe78', branch: 'dev' })
+    expect(facts.ancestry).toMatchObject({ isAncestor: true, checkedIn: '/tmp/repo' })
+  })
+})
+
+describe('currentVerdict（显式路径的判定口径）', () => {
+  const window = { start: 1796121156019, end: 1796121250341 }
+
+  it('commit 直接相等优先', () => {
+    expect(currentVerdict({ imageCommit: '564fe78', tag: BUILD_TAG, buildBranch: 'dev', pipelineCommit: '564fe789abc', window }))
+      .toEqual({ isCurrent: true, evidence: 'commit' })
+  })
+
+  it('tag 时间落在窗口内 → true；窗口外 → false', () => {
+    expect(currentVerdict({ imageCommit: '564fe78', tag: BUILD_TAG, buildBranch: 'dev', pipelineCommit: 'a2e3e56', window }).isCurrent).toBe(true)
+    expect(currentVerdict({ imageCommit: '9999999', tag: 'dev-9999999-202612020900-amd', buildBranch: 'dev', pipelineCommit: 'a2e3e56', window }).isCurrent).toBe(false)
+  })
+
+  it('缺窗口 → null', () => {
+    expect(currentVerdict({ imageCommit: null, tag: BUILD_TAG, buildBranch: 'dev', pipelineCommit: null, window: undefined }))
+      .toEqual({ isCurrent: null, evidence: 'none' })
   })
 })

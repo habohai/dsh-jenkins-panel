@@ -435,6 +435,8 @@ export type RolloutState = 'complete' | 'progressing' | 'failed' | 'unknown'
 
 export interface DeployTargetFacts {
   connection: string
+  environment: string
+  cluster: string | null
   namespace: string
   deployment: string
   container?: string
@@ -452,7 +454,7 @@ export interface DeployTargetFacts {
   pods: { total: number; running: number; restarts: number; worst: { name: string; phase: string; restarts: number } | null }
   deployedAt: string | null
   isCurrent: boolean | null
-  isCurrentEvidence: 'commit' | 'tag-window' | 'none'
+  isCurrentEvidence: 'commit' | 'tag' | 'tag-window' | 'none'
 }
 
 export interface DeployAncestryFacts {
@@ -462,8 +464,18 @@ export interface DeployAncestryFacts {
   isAncestor: boolean | null
 }
 
+export interface DeploySiblingFacts {
+  namespace: string
+  deployment: string
+  tag: string
+  commit: string | null
+  image: string
+}
+
 export interface DeployFacts {
   configured: boolean
+  environment: string | null
+  siblings: DeploySiblingFacts[]
   build?: {
     connection: string
     jobName: string
@@ -479,19 +491,30 @@ export interface DeployFacts {
   warnings: string[]
 }
 
-/** 一条「构建 → 部署目标」映射（与服务端 DeployTargetConfig 同形） */
+/** 部署环境（kube context + 命名空间范围） */
+export interface DeployEnvironmentConfig {
+  name: string
+  kubeContext: string
+  kubeconfig?: string
+  namespaces: string[]
+}
+
+/** 一条「构建 → 环境 + 镜像仓库」映射（与服务端 DeployTargetConfig 同形） */
 export interface DeployTargetConfig {
   connection?: string
   jobName: string
   appNameParam?: string
   matches?: { appName?: string }
-  kubeContext?: string
-  targets: Array<{ namespace: string; deployment: string; container?: string }>
+  environment: string
+  imageRepo: string
+  exclude?: string[]
+  targets?: Array<{ namespace: string; deployment: string; container?: string }>
   repoPath?: string
 }
 
 /** 部署相关配置（deploy.get / deploy.update 形状） */
 export interface DeployConfigPayload {
+  environments: DeployEnvironmentConfig[]
   targets: DeployTargetConfig[]
   kubectl: { binary: string; kubeconfig: string; timeoutMs: number; context: string }
 }

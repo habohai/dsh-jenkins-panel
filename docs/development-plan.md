@@ -7,6 +7,12 @@
 
 - 需求：`docs/requirements/20261202-deploy-facts.md`（用户提出：主 agent 为回答「这次构建换了哪个镜像、生效没有、现在跑的是谁的代码」，要 4–8 次 kubectl 试错）。
 - v1 交付：`jenkins_deploy_facts` 工具 + 构建详情「部署」区块 + `deployTargets`/`kubectl` 配置 + 单测。
+- v1.1（同日）：集群维度改为显式 `kubeContext`，强制 `--context`，杜绝按宿主机 current-context 误查。
+- v2（同日，用户提出「环境绑定 + 服务枚举不全」）：新增 `environments` 实体（kubeContext + namespaces），
+  映射改为「环境 + 精确镜像仓库」，服务由 `kubectl get deploy` **自动发现**并按本次构建 tag 收敛；
+  `isCurrent` 升级为 tag 严格相等；新增 `siblings`（同仓库落后服务）与面板配置区。
+  实测发现 `--context ai-dx` 走 Rancher 模拟账号，一次列 Deployment 可达 ~60s，故加
+  `--request-timeout` 与 15s 列表缓存，避免面板 5s 刷新放大成查询风暴。
 - 取舍：v1 选宿主机 kubectl（零新依赖、kubeconfig 已在开发机），不选 k8s client（凭据与依赖成本高）；
   v2 再把事实源交给流水线产物 `deploy.json`（返回结构不变，实现层隔离）。
 - rollout 结论从 Deployment status 推导（一次 `get deploy`，天然有界），不调 `rollout status` 等完成。
@@ -39,7 +45,7 @@
 
 ```text
 lint / typecheck / test / build 通过
-579 tests
+584 tests
 ```
 
 ## P0 / P1（已完成）

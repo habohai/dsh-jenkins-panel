@@ -48,9 +48,9 @@ export interface JenkinsRoutesDeps {
   deploy?: {
     facts: (input: { connection?: string; jobName: string; buildNumber?: number; branch?: string; repoPath?: string }) => Promise<DeployFacts>
     /** 读取部署目标 / kubectl 配置（部署配置区用） */
-    getConfig?: () => { targets: unknown[]; kubectl: unknown }
+    getConfig?: () => { environments: unknown[]; targets: unknown[]; kubectl: unknown }
     /** 写入部署配置（host 经 ConfigEditor 写 profile patch；不可用时报错） */
-    updateConfig?: (next: { targets: unknown[]; kubectl: unknown }) => Promise<void>
+    updateConfig?: (next: { environments: unknown[]; targets: unknown[]; kubectl: unknown }) => Promise<void>
   }
   /** 连接设置读写（CLIENT-M2-07 自建链路：JSON 文件持久化 + registry.reload；缺省返回未接线错误） */
   settings?: {
@@ -191,16 +191,17 @@ function dispatch(method: string, body: RouteBody, deps: JenkinsRoutesDeps): Pro
       return withResolvedClient(body, deps, (client, fullName) => client.getBuildStatus(fullName, asInt(body.buildNumber)))
     case 'deploy.get': {
       const config = deps.deploy?.getConfig?.()
-      if (config === undefined) return Promise.resolve({ targets: [], kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: '' } })
+      if (config === undefined) return Promise.resolve({ environments: [], targets: [], kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: '' } })
       return Promise.resolve(config)
     }
     case 'deploy.update': {
       if (deps.deploy?.updateConfig === undefined) {
         throw new Error('当前环境不可写部署配置：请在 profile 的 cordis.patch.yml 手改 deployTargets / kubectl')
       }
+      const environments = Array.isArray(body.environments) ? body.environments : []
       const targets = Array.isArray(body.targets) ? body.targets : []
       const kubectl = typeof body.kubectl === 'object' && body.kubectl !== null ? body.kubectl : {}
-      return deps.deploy.updateConfig({ targets, kubectl }).then(() => ({
+      return deps.deploy.updateConfig({ environments, targets, kubectl }).then(() => ({
         ok: true,
         message: '部署配置已写入 profile patch（插件将重载生效）',
       }))

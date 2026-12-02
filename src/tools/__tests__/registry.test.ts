@@ -49,6 +49,7 @@ const kubectl: KubectlRunner = {
   getPods: vi.fn(async () => ({ ok: true, stdout: '{}' }) as const),
   rolloutStatus: vi.fn(async () => ({ ok: true, stdout: '' }) as const),
   ensureContext: vi.fn(async () => ({ ok: true, stdout: 'ai-dx' }) as const),
+  listDeploys: vi.fn(async () => ({ ok: true, stdout: '{"items":[]}' }) as const),
 }
 
 const git = { isAncestor: vi.fn(async () => ({ isAncestor: true })) }
@@ -65,7 +66,7 @@ describe('registerJenkinsTools 的条件注册（需求 §8/§10.5）', () => {
     const { ctx, names } = collector()
     registerJenkinsTools(ctx, {
       ...baseDeps(),
-      deploy: { getClient: baseDeps().getClient, targets: [], kubectl, git },
+      deploy: { getClient: baseDeps().getClient, targets: [], environments: [], kubectl, git },
     })
     expect(names).toHaveLength(27)
     expect(names).toContain('jenkins_deploy_facts')

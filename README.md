@@ -25,46 +25,50 @@
 
 ## 部署事实（可选）
 
-默认关闭；未配置时不注册 `jenkins_deploy_facts`、面板不显示部署区块，现有 26 个工具行为不变。
-配置必须**显式**写映射，绝不从 `app_name` 推导 Deployment 名（ai-dx 实例：`app_name=taichu-studio`
-部署的是 `kubeflow-dashboard`，镜像仓库是 `taichu-studio`；`app_name=taichu-web-new` 部署
-`taichu-web-new`，镜像仓库却是 `taichu-web`）：
+默认关闭；未配置时不会注册 `jenkins_deploy_facts`、面板不显示部署区块，现有 26 个工具行为不变。
+
+两个概念分开：
+
+- **环境（environments）**：`kubeContext` + `namespaces`。查询强制 `kubectl --context`，不依赖宿主机
+  `current-context`；context 不存在时只告警、不查询、不回退（避免读到别的集群的事实）。
+- **映射（deployTargets）**：Jenkins 构建（连接 / 任务 / `app_name`）→ 环境 + **精确镜像仓库**。
+  服务清单由插件按镜像仓库**自动发现**，不用手写 Deployment。
 
 ```jsonc
 {
+  "environments": [
+    { "name": "ai-dx-test", "kubeContext": "ai-dx", "namespaces": ["infra"] }
+  ],
   "deployTargets": [
     {
       "connection": "ai-dx",
       "jobName": "ai-dx",
       "appNameParam": "app_name",
-      "kubeContext": "ai-dx",
       "matches": { "appName": "taichu-studio" },
-      "targets": [{ "namespace": "infra", "deployment": "kubeflow-dashboard" }],
+      "environment": "ai-dx-test",
+      "imageRepo": "registry-dx.wair.ac.cn/taichu-studio/taichu-studio",
+      "exclude": [],
       "repoPath": "/Users/me/code/ai-platform/taichu-studio"
-    },
-    {
-      "connection": "ai-dx",
-      "jobName": "ai-dx",
-      "kubeContext": "ai-dx",
-      "matches": { "appName": "taichu-web-new" },
-      "targets": [{ "namespace": "infra", "deployment": "taichu-web-new" }]
     }
   ],
   "kubectl": { "binary": "kubectl", "kubeconfig": "", "timeoutMs": 8000, "context": "" }
 }
 ```
 
-- **集群必须显式**：每条映射写 `kubeContext`（kube context 名），查询强制带 `--context`，不依赖宿主
-  `current-context`；显式 context 不存在时只告警、**不查询也不回退**（避免读到别的集群的事实）。
-  目标未配、但配了 `kubectl.context` 时用该默认值；两者都没有则按宿主机当前 context 查询并给 warning。
-- 面板「设置 → Jenkins 连接 → 部署目标」可直接增删映射、配置 kubectl 与默认 context（插件页写 profile patch）。
-- 只读白名单：`get deploy` / `get pods` / `rollout status` / `config get-contexts`；namespace/Deployment 走 DNS-1123 校验，
-  参数数组直传 `execFile`，不拼 shell；
-- 超时不抛错：返回部分结果 + `warnings`（如 VPN / kubeconfig / 权限问题）；
-- `isCurrent` 判定：镜像 commit 与构建 commit 直接相等为强证据；ai-dx 这类「流水线仓库」构建
-  （Git BuildData 记的是流水线仓库 commit）则用镜像 tag 的分支 + 时间窗口判定，证据写在
-  `isCurrentEvidence`；
-- ancestry 只跑 `git merge-base --is-ancestor`，不 fetch、不切分支、不改工作区。
+为什么必须这样配（ai-dx 真实数据）：
+
+- 名字不可推导：`app_name=taichu-studio` 部署的是 `kubeflow-dashboard` 等 5 个 Deployment；
+  `app_name=taichu-web-new` 的镜像仓库是 `taichu-web`。
+- 子串不可用：`taichu-studio` 同时是 Harbor 项目名，里面还有 `…/taichu-studio/sysbench` 等无关镜像，
+  所以只比较 `:`/`@` 之前的**完整仓库串**。
+- 服务会变多：`#5713` 一次构建实际部署 5 个服务（kubeflow-dashboard / kubeflow-consumer /
+  kubeflow-dashboard-schedule / kubeflow-dashboard-worker / kubeflow-watch），手写枚举必漏。
+
+返回里除了 `targets`（本次构建部署的服务），还有 `siblings`（同仓库但 tag 更旧的服务），
+用于回答「还有谁没跟上 / 现在跑的是谁的代码」。`isCurrent` 用 **tag 严格相等** 判定（证据写
+`isCurrentEvidence=tag`），比 v1 的时间窗口更硬。
+
+面板「设置 → Jenkins 连接 → 部署环境与映射」可直接增删环境与映射，保存写入 profile patch。
 
 ## 安装
 
@@ -105,7 +109,8 @@ npm install github:developerdh/dsh-jenkins-panel
 | `notifications.onStarted` | `true` | 排队超过阈值后回推构建开始 |
 | `notifications.startedThresholdMs` | `30000` | 开始通知的排队阈值 |
 | `notifications.debounceMs` | `2000` | 同一会话内多构建完成通知的合并窗口 |
-| `deployTargets` | `[]` | 构建 → 部署目标映射；为空时部署事实能力关闭 |
+| `environments` | `[]` | 部署环境（kubeContext + namespaces） |
+| `deployTargets` | `[]` | 构建 → 环境/镜像仓库映射；为空时部署事实能力关闭 |
 | `kubectl.binary` | `kubectl` | kubectl 可执行文件路径 |
 | `kubectl.kubeconfig` | `""` | 可选 kubeconfig 路径（空 = 宿主机默认 context） |
 | `kubectl.timeoutMs` | `8000` | 单次 kubectl 超时 |
