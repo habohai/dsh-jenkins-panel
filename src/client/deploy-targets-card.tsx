@@ -338,6 +338,11 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
           </div>
         </div>
       ))}
+      {envRows.length === 0 && (
+        <div className="jenkins_deployCfgEmpty" data-dsh-jenkins-panel-env-empty="">
+          还没有环境。环境 = kubeContext + namespaces（告诉插件去哪个集群、哪些命名空间找）。
+        </div>
+      )}
       <div className="jenkins_ops">
         <button type="button" className="jenkins_pillBtn" disabled={disabled}
           onClick={() => setEnvRows((prev) => [...prev, emptyEnvRow()])}>
@@ -403,6 +408,12 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
           </div>
         </div>
       ))}
+      {rows.length === 0 && (
+        <div className="jenkins_deployCfgEmpty" data-dsh-jenkins-panel-map-empty="">
+          还没有映射。映射 = 「哪个构建（连接/任务/app_name）→ 哪个环境 + 哪个镜像仓库」；
+          服务清单会按镜像仓库自动发现，不用逐个写 Deployment。
+        </div>
+      )}
       <div className="jenkins_ops">
         <button type="button" className="jenkins_pillBtn" disabled={disabled}
           onClick={() => setRows((prev) => [...prev, emptyDeployRow()])}>
@@ -410,6 +421,7 @@ export function DeployTargetsSection({ configForm, writable = true }: DeployTarg
         </button>
       </div>
 
+      <div className="jenkins_deployCfgTitle" style={{ marginTop: 12 }}>kubectl（全局设置，所有环境共用）</div>
       <div className="jenkins_connCardKv">
         <span className="jenkins_kvKey">kubectl</span>
         <span className="jenkins_connCardV">

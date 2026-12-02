@@ -1413,6 +1413,16 @@ body[data-ds-dark-theme] {
   border-radius: 7px;
 }
 
+.jenkins_deployCfgEmpty {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--dsh-border-strong);
+  border-radius: 7px;
+  color: var(--dsh-text-3);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
 .jenkins_deployCfgTitle {
   font-size: 11px;
   font-weight: 600;
