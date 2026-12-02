@@ -11,6 +11,10 @@ import { artifactDownloadUrl } from '../../api.js'
 import {
   buildJobLink,
   buildTriggerLabel,
+  currentText,
+  deployTargetName,
+  rolloutClass,
+  rolloutText,
   buildElapsedMs,
   buildStatusDotClass,
   buildStatusDotTitle,
@@ -278,5 +282,32 @@ describe('buildTriggerLabel（Jenkins 触发用户）', () => {
     expect(buildTriggerLabel({ number: 1, url: 'u', actions: [{ causes: [{ _class: 'hudson.model.Cause$UserIdCause', userId: 'u1', userName: '张三' }] }] })).toBe('张三')
     expect(buildTriggerLabel({ number: 1, url: 'u', actions: [{ causes: [{ _class: 'hudson.model.Cause$TimerTriggerCause', shortDescription: 'Started by timer' }] }] })).toBe('Started by timer')
     expect(buildTriggerLabel({ number: 1, url: 'u' })).toBeUndefined()
+  })
+})
+
+
+describe('部署区块文案（需求 §5 T2 渲染分支）', () => {
+  it('rollout 四态映射到 生效/进行中/未生效/未知', () => {
+    expect(rolloutText('complete')).toBe('生效')
+    expect(rolloutText('progressing')).toBe('进行中')
+    expect(rolloutText('failed')).toBe('未生效')
+    expect(rolloutText('unknown')).toBe('未知')
+  })
+
+  it('rollout 状态用不同修饰类', () => {
+    expect(rolloutClass('complete')).toBe('jenkins_deployOk')
+    expect(rolloutClass('progressing')).toBe('jenkins_deployRun')
+    expect(rolloutClass('failed')).toBe('jenkins_deployFail')
+    expect(rolloutClass('unknown')).toBe('jenkins_deployUnknown')
+  })
+
+  it('isCurrent 三态文案（true/false/null）', () => {
+    expect(currentText(true)).toBe('当前线上')
+    expect(currentText(false)).toBe('已被覆盖')
+    expect(currentText(null)).toBe('无法判定')
+  })
+
+  it('目标显示名 = namespace/deployment', () => {
+    expect(deployTargetName({ namespace: 'infra', deployment: 'kubeflow-dashboard' })).toBe('infra/kubeflow-dashboard')
   })
 })

@@ -428,6 +428,66 @@ export interface TriggeredListQuery {
   offset?: number
 }
 
+/* ── 部署事实（deploy.facts；需求 20261202-deploy-facts §5 T1/T2） ── */
+
+/** rollout 结论（与服务端一致） */
+export type RolloutState = 'complete' | 'progressing' | 'failed' | 'unknown'
+
+export interface DeployTargetFacts {
+  connection: string
+  namespace: string
+  deployment: string
+  container?: string
+  image: string
+  tag: string
+  commit: string | null
+  digest: string | null
+  rollout: {
+    state: RolloutState
+    updatedReplicas: number
+    availableReplicas: number
+    readyReplicas: number
+    replicas: number
+  }
+  pods: { total: number; running: number; restarts: number; worst: { name: string; phase: string; restarts: number } | null }
+  deployedAt: string | null
+  isCurrent: boolean | null
+  isCurrentEvidence: 'commit' | 'tag-window' | 'none'
+}
+
+export interface DeployAncestryFacts {
+  branch: string
+  remote: string
+  checkedIn: string
+  isAncestor: boolean | null
+}
+
+export interface DeployFacts {
+  configured: boolean
+  build?: {
+    connection: string
+    jobName: string
+    buildNumber: number | null
+    result: string | null
+    commit: string | null
+    pipelineCommit: string | null
+    branch: string | null
+    url?: string
+  }
+  targets: DeployTargetFacts[]
+  ancestry?: DeployAncestryFacts
+  warnings: string[]
+}
+
+/** deploy.facts：一次构建的部署事实（只读；未配置 deployTargets 时 configured=false） */
+export function fetchDeployFacts(
+  connection: string,
+  params: { jobName: string; buildNumber?: number; branch?: string; repoPath?: string },
+  opts: ApiCallOptions = {},
+): Promise<DeployFacts> {
+  return callApi<DeployFacts>('deploy.facts', params as Record<string, unknown>, { ...opts, connection })
+}
+
 /** triggered.list：对话触发的构建记录（默认当前工作区，跨会话聚合；可选连接/状态收敛） */
 export function fetchTriggeredList(query: TriggeredListQuery = {}, opts: ApiCallOptions = {}): Promise<TriggeredListResult> {
   return callApi<TriggeredListResult>('triggered.list', query as Record<string, unknown>, opts)

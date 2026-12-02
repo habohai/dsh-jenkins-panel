@@ -14,6 +14,7 @@
  *   失败自动分析（analysis.enabled 默认开）：ctx.agents 回推触发会话，注册表 onBuildFailed
  *   → failure-analysis.handle → agent.followup 注入分析任务书（见 jenkins/failure-analysis.ts）。
  */
+import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -31,6 +32,10 @@ import { clientFor, createConnectionRegistry, listConnections, type JenkinsConne
 import { createFailureAnalysis, type AnalysisAgentLike } from './jenkins/failure-analysis.js'
 import { createBuildNotifications } from './jenkins/notifications.js'
 import { backfillTriggerMeta, createExternalWatch } from './jenkins/external-watch.js'
+import { collectDeployFacts } from './jenkins/deploy/facts.js'
+import { createGitRunner } from './jenkins/deploy/git.js'
+import { createKubectlRunner } from './jenkins/deploy/kubectl.js'
+import type { DeployTargetConfig, KubectlConfig } from './jenkins/deploy/types.js'
 import { migrateLegacyDataDir } from './jenkins/legacy-migration.js'
 import { createTriggerRegistry, registryFile, type TriggerRecord } from './jenkins/registry.js'
 import { resolveWorkspaceIdOfSession, type WorkspaceRegistryLike } from './jenkins/workspace-resolve.js'
@@ -79,6 +84,10 @@ export interface ConfigShape {
     /** 初始拉取日志的行数提示（注入会话的分析任务书带给模型） */
     tailLines: number
   }
+  /** 部署事实：显式「构建 → 目标」映射；为空时该能力整体关闭 */
+  deployTargets: DeployTargetConfig[]
+  /** kubectl 只读查询配置（部署事实 v1） */
+  kubectl: KubectlConfig
   notifications: {
     /** 构建完成主动通知（默认开；会话在线时回推一条 notice） */
     enabled: boolean
@@ -127,6 +136,29 @@ export const Config: Schema<ConfigShape> = Schema.object({
   analysis: Schema.object({
     enabled: Schema.boolean().default(true), // 默认开：失败后自动在触发会话里分析原因
     tailLines: Schema.number().default(100), // 分析任务书建议的首拉日志行数
+  }),
+  // 部署事实（可选，默认关闭）：必须显式写映射，绝不从 app_name 推导目标
+  deployTargets: Schema.array(
+    Schema.object({
+      connection: Schema.string(),
+      jobName: Schema.string().required(),
+      appNameParam: Schema.string().default('app_name'),
+      matches: Schema.object({ appName: Schema.string() }),
+      targets: Schema.array(
+        Schema.object({
+          namespace: Schema.string().required(),
+          deployment: Schema.string().required(),
+          container: Schema.string(),
+        }),
+      ).required(),
+      repoPath: Schema.string(),
+    }),
+  ).default([]),
+  // kubectl 只读执行配置（部署事实 v1）
+  kubectl: Schema.object({
+    binary: Schema.string().default('kubectl'),
+    kubeconfig: Schema.string().default(''),
+    timeoutMs: Schema.number().default(8_000),
   }),
   // 构建完成主动通知（成功/取消默认回推；失败仍走 analysis，避免双重唤醒）
   notifications: Schema.object({
@@ -321,6 +353,22 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       triggerRegistry.dispose()
     }
   }, 'dsh-jenkins-panel: trigger registry lifecycle')
+  // 部署事实（可选，默认关闭）：kubectl/git 只读执行器 + 配置映射；未配置时不注册工具
+  const deployConfigured = config.deployTargets.length > 0
+  const kubectlRunner = createKubectlRunner({
+    binary: config.kubectl.binary,
+    kubeconfig: config.kubectl.kubeconfig,
+    timeoutMs: config.kubectl.timeoutMs,
+  })
+  const gitRunner = createGitRunner((file, args, options) => new Promise((resolve, reject) => {
+    // 与 kubectl 同一执行约定：参数数组、无 shell、超时与输出上限由调用方给定
+    execFile(file, [...args], { timeout: options.timeout, maxBuffer: options.maxBuffer, encoding: 'utf8' }, (err, stdout, stderr) => {
+      if (err) reject(Object.assign(err, { stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }))
+      else resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') })
+    })
+  }))
+  const collectFacts = (input: Parameters<typeof collectDeployFacts>[1]) =>
+    collectDeployFacts({ getClient, targets: config.deployTargets, kubectl: kubectlRunner, git: gitRunner }, input)
   // ⑧ 工具注册（triggerRegistry 接线：build_trigger/retry 成功时写总览记录 + 工作区解析；
   //   listConnections 接线：jenkins_connection_list 枚举连接清单，与 conn.list 路由同源）
   registerJenkinsTools(ctx, {
@@ -361,6 +409,7 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       })
     },
     listConnections: () => listConnections(registry, ctx.credentials),
+    ...(deployConfigured ? { deploy: { getClient, targets: config.deployTargets, kubectl: kubectlRunner, git: gitRunner } } : {}),
   })
   // ⑨ /jenkins/api/* 路由（HOST-M1-09）：面板取数；workspace='current' 解析当前工作区，conn.list 数据源 = listConnections 绑定
   registerJenkinsRoutes(ctx, {
@@ -371,6 +420,7 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
     getSessionCwd,
     resolveWorkspaceId,
     workspaceNameOf,
+    ...(deployConfigured ? { deploy: { facts: collectFacts } } : {}),
     settings: {
       get: async () => currentSettings,
       update: async (next) => {
