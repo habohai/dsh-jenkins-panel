@@ -12,6 +12,8 @@ const BUILD = {
   url: 'https://d.wair.ac.cn/job/ai-dx/5713/',
   result: 'SUCCESS',
   building: false,
+  timestamp: 1796121156019,
+  duration: 94_322,
   actions: [
     { parameters: [{ name: 'app_name', value: 'taichu-studio' }, { name: 'GITEE_BRANCH', value: 'dev' }] },
     { lastBuiltRevision: { SHA1: '564fe789abcdef0123456789abcdef0123456789' } },
@@ -29,6 +31,7 @@ function kubectl(): KubectlRunner {
     getPods: vi.fn(async () => ok(JSON.stringify({ items: [] }))),
     rolloutStatus: vi.fn(async () => ok('')),
     ensureContext: vi.fn(async () => ({ ok: true as const, stdout: 'ai-dx' })),
+    listDeploys: vi.fn(async () => ({ ok: true as const, stdout: JSON.stringify({ items: [{ metadata: { name: 'kubeflow-dashboard', generation: 1 }, spec: { replicas: 1, selector: { matchLabels: { app: 'x' } }, template: { spec: { containers: [{ name: 'main', image: 'reg/taichu-studio/taichu-studio:dev-564fe78-202612011833-amd' }] } } }, status: { observedGeneration: 1, updatedReplicas: 1, availableReplicas: 1, readyReplicas: 1 } }] }) })),
   }
 }
 
@@ -40,7 +43,8 @@ function deps(overrides: Record<string, unknown> = {}) {
   }
   return {
     getClient: async () => client,
-    targets: [{ connection: 'ai-dx', jobName: 'ai-dx', matches: { appName: 'taichu-studio' }, targets: [{ namespace: 'infra', deployment: 'kubeflow-dashboard' }] }],
+    environments: [{ name: 'ai-dx-test', kubeContext: 'ai-dx', namespaces: ['infra'] }],
+    targets: [{ connection: 'ai-dx', jobName: 'ai-dx', matches: { appName: 'taichu-studio' }, environment: 'ai-dx-test', imageRepo: 'reg/taichu-studio/taichu-studio' }],
     kubectl: kubectl(),
     git: { isAncestor: vi.fn(async () => ({ isAncestor: true })) },
     client,

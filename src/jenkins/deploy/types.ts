@@ -16,10 +16,29 @@ export interface DeployTargetRef {
 }
 
 /**
- * 配置中的一条「构建 → 部署目标」映射。
+ * 部署环境：把「kube context + 命名空间范围」收敛成一个有名字的实体。
  *
- * 配置必须显式写映射，绝不从 `app_name` 推导 Deployment/镜像名（需求 §1.1 的
- * `taichu-studio → kubeflow-dashboard` 反例）。
+ * 为什么需要：kube context 是实现细节，人和 AI 真正要回答的是「部署到哪个环境」；
+ * 环境也让「一个构建部署到多个环境」有地方表达（同一映射可引用不同环境）。
+ */
+export interface DeployEnvironment {
+  /** 环境名（映射里引用它；全局唯一） */
+  name: string
+  /** kube context 名（必填：查询强制 --context，不依赖宿主机 current-context） */
+  kubeContext: string
+  /** 该环境的 kubeconfig 路径（空 = kubectl 默认） */
+  kubeconfig?: string
+  /** 发现服务的命名空间范围（空数组 = 拒绝查询，避免全集群扫描） */
+  namespaces: string[]
+}
+
+/**
+ * 配置中的一条「构建 → 部署」映射。
+ *
+ * 服务清单**自动发现**：按 `imageRepo`（精确镜像仓库，不含 tag）在环境命名空间里反查
+ * Deployment，再用本次构建的 tag 收敛到「这次构建实际部署了哪些服务」。
+ * 绝不按 `app_name` 推导 Deployment/镜像名（ai-dx 的 `taichu-studio → kubeflow-*` 是活例），
+ * 也不能用子串匹配镜像（`taichu-studio` 同时是 Harbor 项目名，里面还有 sysbench/minio）。
  */
 export interface DeployTargetConfig {
   /** Jenkins 连接名（缺省走默认连接） */
@@ -30,13 +49,17 @@ export interface DeployTargetConfig {
   appNameParam?: string
   /** 参数匹配条件；缺省表示匹配该任务的任意构建 */
   matches?: { appName?: string }
+  /** 目标环境名（引用 `environments[].name`） */
+  environment: string
+  /** 精确镜像仓库（如 `registry-dx.wair.ac.cn/taichu-studio/taichu-studio`），用于反查服务 */
+  imageRepo: string
+  /** 排除的 Deployment 名（例如 canary / 临时副本） */
+  exclude?: string[]
   /**
-   * 该组目标所在的 kube context（集群）。强烈建议显式配置：
-   * 缺省时按宿主机 current-context 查询，可能与预期集群不符（工具会给 warning）。
+   * 显式目标覆盖（可选）：只用于镜像不可发现的场景。
+   * 配置了它就不再自动发现，直接按这些目标查询。
    */
-  kubeContext?: string
-  /** 该构建实际部署到的目标（可多个） */
-  targets: DeployTargetRef[]
+  targets?: DeployTargetRef[]
   /** ancestry 判定使用的本地仓库路径（只读） */
   repoPath?: string
 }
@@ -56,7 +79,9 @@ export type RolloutState = 'complete' | 'progressing' | 'failed' | 'unknown'
 /** 单个目标的部署事实 */
 export interface DeployTargetFacts {
   connection: string
-  /** 实际查询用的 kube context（集群；缺省为宿主机当前 context 名，未知为 null） */
+  /** 命中的环境名 */
+  environment: string
+  /** 实际查询用的 kube context（集群；未知为 null） */
   cluster: string | null
   namespace: string
   deployment: string
@@ -91,9 +116,19 @@ export interface DeployTargetFacts {
    * isCurrent 的依据：
    * - `commit`：镜像 commit 与构建 commit 直接相等（强证据，任务本身构建应用仓库时）；
    * - `tag-window`：镜像 tag 的分支 + 构建时间落在本次构建窗口内（弱证据，流水线仓库构建时）；
+   * - `tag`：镜像 tag 与本次构建 tag 严格相等（自动发现路径，强证据）；
    * - `none`：无法判定。
    */
-  isCurrentEvidence: 'commit' | 'tag-window' | 'none'
+  isCurrentEvidence: 'commit' | 'tag' | 'tag-window' | 'none'
+}
+
+/** 同仓库的其它服务快照（不查询 rollout，只给名字与 tag） */
+export interface DeploySiblingFacts {
+  namespace: string
+  deployment: string
+  tag: string
+  commit: string | null
+  image: string
 }
 
 /** ancestry 判定结论（仅当调用方给了 branch） */
@@ -125,7 +160,15 @@ export interface DeployFacts {
     branch: string | null
     url?: string
   }
+  /** 命中的环境名（未命中时为 null） */
+  environment: string | null
+  /** 本次构建实际部署的目标（自动发现或显式配置） */
   targets: DeployTargetFacts[]
+  /**
+   * 同镜像仓库、但 tag 不是本次构建的其它 Deployment：
+   * 回答「这个应用还有哪些服务没跟着这次构建走 / 现在跑的是谁的代码」。
+   */
+  siblings: DeploySiblingFacts[]
   ancestry?: DeployAncestryFacts
   /** 结构化告警：镜像不可得、kubectl 超时、无权限、无匹配目标等 */
   warnings: string[]

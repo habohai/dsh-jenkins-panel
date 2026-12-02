@@ -23,6 +23,14 @@ const LABEL_KEY = /^[A-Za-z0-9]([-A-Za-z0-9_.\/]*[A-Za-z0-9])?$/
 /** 输出上限（字节）：足够放下一个 Deployment/PodList 的裁剪视图，不会放大到日志级别 */
 const MAX_BUFFER = 2 * 1024 * 1024
 
+/**
+ * 「列 Deployment」结果缓存 TTL。
+ * 实测：Rancher 托管的 context（如 ai-dx）在 API discovery 阶段会走模拟账号，
+ * 一次 `get deploy -o json` 可能要几十秒；面板 5s 刷新会把它放大成风暴。
+ * 缓存只用于 listDeploys（服务发现），单资源查询不缓存。
+ */
+const LIST_CACHE_TTL_MS = 15_000
+
 /** kubectl 失败分类 */
 export type KubectlFailureKind = 'not-found' | 'forbidden' | 'timeout' | 'unavailable' | 'failed'
 
@@ -92,6 +100,7 @@ export type KubectlCommand =
   | { kind: 'get-deploy'; namespace: string; deployment: string }
   | { kind: 'get-pods'; namespace: string; selector: string }
   | { kind: 'rollout-status'; namespace: string; deployment: string }
+  | { kind: 'list-deploys'; namespace: string }
   | { kind: 'list-contexts' }
 
 function argsFor(command: KubectlCommand): string[] {
@@ -110,6 +119,10 @@ function argsFor(command: KubectlCommand): string[] {
       const namespace = assertKubeName(command.namespace, 'namespace')
       const deployment = assertKubeName(command.deployment, 'deployment')
       return ['-n', namespace, 'rollout', 'status', `deployment/${deployment}`]
+    }
+    case 'list-deploys': {
+      const namespace = assertKubeName(command.namespace, 'namespace')
+      return ['-n', namespace, 'get', 'deploy', '-o', 'json']
     }
     case 'list-contexts':
       return ['config', 'get-contexts', '-o', 'name']
@@ -164,6 +177,8 @@ export interface KubectlRunner {
   getPods(namespace: string, selector: string, target?: KubectlTarget): Promise<KubectlResult>
   /** rollout status 文本（v2 备用；v1 的 rollout 结论由 Deployment status 推导） */
   rolloutStatus(namespace: string, deployment: string, target?: KubectlTarget): Promise<KubectlResult>
+  /** 列出一个命名空间下的全部 Deployment（服务发现用；有界 JSON） */
+  listDeploys(namespace: string, target?: KubectlTarget): Promise<KubectlResult>
   /** 校验某个 kube context 是否存在（缓存；缺省 context 返回 available 列表） */
   ensureContext(context: string): Promise<KubectlResult>
 }
@@ -181,7 +196,9 @@ export function createKubectlRunner(config: KubectlConfig, exec: ExecFileFn = de
       const kubeconfig = target?.kubeconfig?.trim() ?? ''
       const base = kubeconfig === '' ? extra : ['--kubeconfig', kubeconfig]
       const contextFlag = target?.context === undefined ? [] : ['--context', assertContextName(target.context)]
-      args = [...base, ...contextFlag, ...argsFor(command)]
+      // 显式请求超时：kubectl 默认会为 discovery 重试到 45s+，必须收紧，否则工具卡死
+      const requestTimeout = ['--request-timeout', `${Math.max(1, Math.round(timeout / 1000))}s`]
+      args = [...base, ...contextFlag, ...requestTimeout, ...argsFor(command)]
     } catch (err) {
       return { ok: false, kind: 'failed', message: err instanceof Error ? err.message : String(err) }
     }
@@ -208,10 +225,24 @@ export function createKubectlRunner(config: KubectlConfig, exec: ExecFileFn = de
     return contextsPromise
   }
 
+  /** listDeploys 短缓存（key = context|kubeconfig|namespace） */
+  const listCache = new Map<string, { at: number; result: KubectlResult }>()
+  const listWithCache = async (namespace: string, target?: KubectlTarget): Promise<KubectlResult> => {
+    const key = [target?.context ?? '', target?.kubeconfig ?? '', namespace].join('|')
+    const hit = listCache.get(key)
+    const now = Date.now()
+    if (hit !== undefined && now - hit.at < LIST_CACHE_TTL_MS) return hit.result
+    const result = await run({ kind: 'list-deploys', namespace }, target)
+    // 失败不缓存：下轮立刻重试（失败通常是瞬时网络/权限，缓存会把短暂故障放大成 15s 不可用）
+    if (result.ok) listCache.set(key, { at: now, result })
+    return result
+  }
+
   return {
     getDeploy: (namespace, deployment, target) => run({ kind: 'get-deploy', namespace, deployment }, target),
     getPods: (namespace, selector, target) => run({ kind: 'get-pods', namespace, selector }, target),
     rolloutStatus: (namespace, deployment, target) => run({ kind: 'rollout-status', namespace, deployment }, target),
+    listDeploys: listWithCache,
     async ensureContext(context) {
       let name: string
       try {

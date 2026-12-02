@@ -4,78 +4,125 @@ import {
   deploySetOp,
   deployTargetsOfRows,
   emptyDeployRow,
+  emptyEnvRow,
+  environmentsOfRows,
   rowsOfDeployTargets,
+  rowsOfEnvironments,
+  validateConfigRows,
   validateDeployRow,
-  validateDeployRows,
+  validateEnvRow,
   type DeployRow,
+  type EnvRow,
 } from '../deploy-targets-card.js'
 
-function row(patch: Partial<DeployRow> = {}): DeployRow {
-  return { ...emptyDeployRow(), connection: 'ai-dx', jobName: 'ai-dx', appName: 'taichu-studio', kubeContext: 'ai-dx', namespace: 'infra', deployment: 'kubeflow-dashboard', container: '', repoPath: '', ...patch }
+function envRow(patch: Partial<EnvRow> = {}): EnvRow {
+  return { ...emptyEnvRow(), name: 'ai-dx-test', kubeContext: 'ai-dx', kubeconfig: '', namespaces: 'infra', ...patch }
 }
 
-describe('rowsOfDeployTargets / deployTargetsOfRows（表单与配置互转）', () => {
-  it('多目标拆成多行，再归并回一条映射', () => {
-    const configs = [{
-      connection: 'ai-dx',
-      jobName: 'ai-dx',
-      matches: { appName: 'taichu-studio' },
-      kubeContext: 'ai-dx',
-      targets: [
-        { namespace: 'infra', deployment: 'kubeflow-dashboard' },
-        { namespace: 'infra', deployment: 'taichu-studio-api', container: 'api' },
-      ],
-      repoPath: '/tmp/repo',
-    }]
-    const rows = rowsOfDeployTargets(configs)
-    expect(rows).toHaveLength(2)
-    expect(rows[0]).toMatchObject({ kubeContext: 'ai-dx', namespace: 'infra' })
-    expect(deployTargetsOfRows(rows)).toEqual([{ ...configs[0], appNameParam: 'app_name' }])
+function row(patch: Partial<DeployRow> = {}): DeployRow {
+  return {
+    ...emptyDeployRow(),
+    connection: 'ai-dx',
+    jobName: 'ai-dx',
+    appName: 'taichu-studio',
+    environment: 'ai-dx-test',
+    imageRepo: 'registry-dx.wair.ac.cn/taichu-studio/taichu-studio',
+    exclude: '',
+    repoPath: '',
+    ...patch,
+  }
+}
+
+describe('环境行 ↔ 配置', () => {
+  it('namespaces 逗号/空白分隔，空值丢弃', () => {
+    expect(environmentsOfRows([envRow({ namespaces: 'infra, embodied-ai  ,' })])).toEqual([
+      { name: 'ai-dx-test', kubeContext: 'ai-dx', namespaces: ['infra', 'embodied-ai'] },
+    ])
   })
 
-  it('空行被跳过，不产生空映射', () => {
-    expect(deployTargetsOfRows([emptyDeployRow()])).toEqual([])
+  it('往返保持', () => {
+    const configs = [{ name: 'ai-dx-test', kubeContext: 'ai-dx', namespaces: ['infra'] }]
+    expect(environmentsOfRows(rowsOfEnvironments(configs))).toEqual(configs)
   })
 
-  it('不同 kubeContext 不会被误合并', () => {
-    const rows = [row({ kubeContext: 'ai-dx' }), row({ kubeContext: 'pre' })]
-    const configs = deployTargetsOfRows(rows)
-    expect(configs).toHaveLength(2)
-    expect(configs.map((c) => c.kubeContext)).toEqual(['ai-dx', 'pre'])
+  it('kubeContext 必填、至少一个 namespace', () => {
+    expect(validateEnvRow(envRow({ kubeContext: '' }), ['ai-dx-test'])).toContain('kubeContext')
+    expect(validateEnvRow(envRow({ namespaces: '' }), ['ai-dx-test'])).toContain('namespace')
+    expect(validateEnvRow(envRow({ namespaces: 'Bad_NS' }), ['ai-dx-test'])).toContain('不合法')
+  })
+
+  it('环境名重复要报错', () => {
+    expect(validateEnvRow(envRow(), ['ai-dx-test', 'ai-dx-test'])).toContain('重复')
   })
 })
 
-describe('validateDeployRow / validateDeployRows（安全校验与 kubeContext 必填）', () => {
+describe('映射行 ↔ 配置', () => {
+  it('一个映射 = 一个环境 + 一个镜像仓库（不含 targets）', () => {
+    expect(deployTargetsOfRows([row()])).toEqual([{
+      connection: 'ai-dx',
+      jobName: 'ai-dx',
+      appNameParam: 'app_name',
+      matches: { appName: 'taichu-studio' },
+      environment: 'ai-dx-test',
+      imageRepo: 'registry-dx.wair.ac.cn/taichu-studio/taichu-studio',
+    }])
+  })
+
+  it('exclude 逗号分隔并去空；repoPath 空则省略', () => {
+    expect(deployTargetsOfRows([row({ exclude: 'canary, copy ,', repoPath: '/tmp/repo' })])[0]).toMatchObject({
+      exclude: ['canary', 'copy'],
+      repoPath: '/tmp/repo',
+    })
+  })
+
+  it('空行跳过', () => {
+    expect(deployTargetsOfRows([emptyDeployRow()])).toEqual([])
+  })
+
+  it('往返保持（含 exclude / repoPath）', () => {
+    const configs = deployTargetsOfRows([row({ exclude: 'canary', repoPath: '/tmp/repo' })])
+    expect(deployTargetsOfRows(rowsOfDeployTargets(configs))).toEqual(configs)
+  })
+})
+
+describe('validateDeployRow（映射校验）', () => {
   it('合法行通过', () => {
-    expect(validateDeployRow(row())).toBeNull()
+    expect(validateDeployRow(row(), ['ai-dx-test'])).toBeNull()
   })
 
-  it('kubeContext 必填（防止误查宿主机当前集群）', () => {
-    expect(validateDeployRow(row({ kubeContext: '' }))).toContain('kubeContext')
+  it('环境必须已定义', () => {
+    expect(validateDeployRow(row({ environment: 'nope' }), ['ai-dx-test'])).toContain('未定义')
   })
 
-  it('namespace/Deployment 必须是 DNS-1123', () => {
-    expect(validateDeployRow(row({ namespace: 'x; rm -rf /' }))).toContain('namespace')
-    expect(validateDeployRow(row({ deployment: '../../etc/passwd' }))).toContain('Deployment')
-    expect(validateDeployRow(row({ container: 'Bad_Name' }))).toContain('容器')
+  it('镜像仓库必填且不能含 tag', () => {
+    expect(validateDeployRow(row({ imageRepo: '' }), ['ai-dx-test'])).toContain('镜像仓库必填')
+    expect(validateDeployRow(row({ imageRepo: 'registry/ns/app:dev-abc' }), ['ai-dx-test'])).toContain('格式不合法')
   })
 
-  it('整表校验带行号；空表通过', () => {
-    expect(validateDeployRows([])).toBeNull()
-    const error = validateDeployRows([row(), row({ namespace: 'bad name' })])
-    expect(error).toContain('第 2 行')
+  it('exclude 名必须是 DNS-1123', () => {
+    expect(validateDeployRow(row({ exclude: 'Bad_Name' }), ['ai-dx-test'])).toContain('exclude')
+  })
+
+  it('整表校验带行号', () => {
+    expect(validateConfigRows([envRow()], [row()])).toBeNull()
+    const error = validateConfigRows([envRow()], [row(), row({ environment: 'nope' })])
+    expect(error).toContain('映射第 2 行')
   })
 })
 
 describe('deploySetOp（插件页根 set 保留其它字段）', () => {
-  it('只覆盖 deployTargets / kubectl，保留 panel/registry', () => {
+  it('只覆盖 environments / deployTargets / kubectl', () => {
     const op = deploySetOp(
       { panel: { defaultWidth: 560 }, registry: { ttlDays: 30 } },
-      { targets: [], kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: 'ai-dx' } },
+      {
+        environments: [],
+        targets: [],
+        kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: '' },
+      },
     )
     expect(op.path).toEqual([])
     expect(op.value).toMatchObject({ panel: { defaultWidth: 560 }, registry: { ttlDays: 30 } })
-    expect(op.value.kubectl).toMatchObject({ context: 'ai-dx' })
+    expect(op.value.environments).toEqual([])
     expect(op.value.deployTargets).toEqual([])
   })
 })

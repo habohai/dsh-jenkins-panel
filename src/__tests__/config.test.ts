@@ -21,6 +21,7 @@ const VALID_CONFIG: ConfigShape = {
   panel: { defaultWidth: 560 },
   registry: { maxPerSession: 200, ttlDays: 30, pollIntervalMs: 5_000, trackExternal: true, externalScanIntervalMs: 30_000 },
   analysis: { enabled: true, tailLines: 100 },
+  environments: [],
   deployTargets: [],
   kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8_000, context: '' },
   notifications: { enabled: true, onSuccess: true, onFailure: false, onAborted: false, onStarted: true, startedThresholdMs: 30_000, debounceMs: 2_000 },
@@ -168,18 +169,21 @@ describe('部署事实配置（需求 §7）', () => {
   it('接受显式目标映射（含 appNameParam/matches/repoPath）', () => {
     const config = Config({
       ...VALID_CONFIG,
+      environments: [{ name: 'ai-dx-test', kubeContext: 'ai-dx', namespaces: ['infra'] }],
       deployTargets: [{
         connection: 'dx',
         jobName: 'ai-dx',
         appNameParam: 'app_name',
         matches: { appName: 'taichu-studio' },
-        targets: [{ namespace: 'infra', deployment: 'kubeflow-dashboard' }],
+        environment: 'ai-dx-test',
+        imageRepo: 'registry-dx.wair.ac.cn/taichu-studio/taichu-studio',
         repoPath: '/tmp/repo',
       }],
       kubectl: { binary: '/opt/homebrew/bin/kubectl', kubeconfig: '/tmp/kc', timeoutMs: 5_000, context: 'ai-dx' },
     } as ConfigShape) as ConfigShape
     expect(config.deployTargets).toHaveLength(1)
-    expect(config.deployTargets[0].targets[0]).toEqual({ namespace: 'infra', deployment: 'kubeflow-dashboard' })
+    expect(config.deployTargets[0].imageRepo).toContain('taichu-studio/taichu-studio')
+    expect(config.environments[0]).toMatchObject({ name: 'ai-dx-test', kubeContext: 'ai-dx' })
     expect(config.kubectl.timeoutMs).toBe(5_000)
   })
 })

@@ -36,7 +36,7 @@ import { backfillTriggerMeta, createExternalWatch } from './jenkins/external-wat
 import { collectDeployFacts } from './jenkins/deploy/facts.js'
 import { createGitRunner } from './jenkins/deploy/git.js'
 import { createKubectlRunner } from './jenkins/deploy/kubectl.js'
-import type { DeployTargetConfig, KubectlConfig } from './jenkins/deploy/types.js'
+import type { DeployEnvironment, DeployTargetConfig, KubectlConfig } from './jenkins/deploy/types.js'
 import { migrateLegacyDataDir } from './jenkins/legacy-migration.js'
 import { createTriggerRegistry, registryFile, type TriggerRecord } from './jenkins/registry.js'
 import { resolveWorkspaceIdOfSession, type WorkspaceRegistryLike } from './jenkins/workspace-resolve.js'
@@ -85,7 +85,9 @@ export interface ConfigShape {
     /** 初始拉取日志的行数提示（注入会话的分析任务书带给模型） */
     tailLines: number
   }
-  /** 部署事实：显式「构建 → 目标」映射；为空时该能力整体关闭 */
+  /** 部署事实：部署环境（kube context + 命名空间范围） */
+  environments: DeployEnvironment[]
+  /** 部署事实：显式「构建 → 环境/镜像仓库」映射；为空时该能力整体关闭 */
   deployTargets: DeployTargetConfig[]
   /** kubectl 只读查询配置（部署事实 v1） */
   kubectl: KubectlConfig
@@ -138,21 +140,32 @@ export const Config: Schema<ConfigShape> = Schema.object({
     enabled: Schema.boolean().default(true), // 默认开：失败后自动在触发会话里分析原因
     tailLines: Schema.number().default(100), // 分析任务书建议的首拉日志行数
   }),
-  // 部署事实（可选，默认关闭）：必须显式写映射，绝不从 app_name 推导目标
+  // 部署事实（可选，默认关闭）：环境 = kube context + 命名空间范围
+  environments: Schema.array(
+    Schema.object({
+      name: Schema.string().required(),
+      kubeContext: Schema.string().required(),
+      kubeconfig: Schema.string(),
+      namespaces: Schema.array(Schema.string()).default([]),
+    }),
+  ).default([]),
+  // 部署映射：按 imageRepo 自动发现服务，绝不从 app_name 推导 Deployment
   deployTargets: Schema.array(
     Schema.object({
       connection: Schema.string(),
       jobName: Schema.string().required(),
       appNameParam: Schema.string().default('app_name'),
       matches: Schema.object({ appName: Schema.string() }),
-      kubeContext: Schema.string(),
+      environment: Schema.string().required(),
+      imageRepo: Schema.string().required(),
+      exclude: Schema.array(Schema.string()).default([]),
       targets: Schema.array(
         Schema.object({
           namespace: Schema.string().required(),
           deployment: Schema.string().required(),
           container: Schema.string(),
         }),
-      ).required(),
+      ),
       repoPath: Schema.string(),
     }),
   ).default([]),
@@ -376,6 +389,7 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       {
         getClient,
         targets: config.deployTargets,
+        environments: config.environments,
         kubectl: kubectlRunner,
         git: gitRunner,
         defaultContext: config.kubectl.context.trim() === '' ? undefined : config.kubectl.context.trim(),
@@ -422,7 +436,18 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       })
     },
     listConnections: () => listConnections(registry, ctx.credentials),
-    ...(deployConfigured ? { deploy: { getClient, targets: config.deployTargets, kubectl: kubectlRunner, git: gitRunner } } : {}),
+    ...(deployConfigured
+      ? {
+          deploy: {
+            getClient,
+            targets: config.deployTargets,
+            environments: config.environments,
+            kubectl: kubectlRunner,
+            git: gitRunner,
+            ...(config.kubectl.context.trim() === '' ? {} : { defaultContext: config.kubectl.context.trim() }),
+          },
+        }
+      : {}),
   })
   // ⑨ /jenkins/api/* 路由（HOST-M1-09）：面板取数；workspace='current' 解析当前工作区，conn.list 数据源 = listConnections 绑定
   registerJenkinsRoutes(ctx, {
@@ -435,12 +460,16 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
     workspaceNameOf,
     deploy: {
       facts: collectFacts,
-      getConfig: () => ({ targets: config.deployTargets, kubectl: config.kubectl }),
+      getConfig: () => ({ environments: config.environments, targets: config.deployTargets, kubectl: config.kubectl }),
       updateConfig: async (next) => {
         if (editor === undefined) {
           throw new Error('configEditor 不可用：请在 profile 的 cordis.patch.yml 手改 deployTargets / kubectl')
         }
-        await writeDeployConfigToConfig(editor, name, { deployTargets: next.targets, kubectl: next.kubectl })
+        await writeDeployConfigToConfig(editor, name, {
+          environments: (next as { environments?: unknown }).environments ?? config.environments,
+          deployTargets: next.targets,
+          kubectl: next.kubectl,
+        })
       },
     },
     settings: {

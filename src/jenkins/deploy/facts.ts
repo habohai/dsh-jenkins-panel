@@ -1,57 +1,56 @@
 /**
- * 部署事实聚合（部署事实 v1；需求 §5 T1、§9 边界条件）
+ * 部署事实聚合（v2：环境实体 + 服务自动发现）
  *
- * 输入一次构建 → 输出「部署目标 / 当前镜像 / rollout / Pod 稳定性 / 是否当前线上版本 /
- * ancestry」。所有外部依赖（Jenkins client、kubectl、git）都是注入的，单测全 mock。
+ * 输入一次构建 → 输出「环境 / 本次构建部署了哪些服务 / 每个服务的镜像与 rollout /
+ * 同仓库其它服务的 tag（谁没跟上或谁覆盖了谁）/ 可选 ancestry」。
  *
- * 设计取舍（需求 §13 要求记录）：
- * - **rollout 结论从 Deployment status 推导**，而不是调 `kubectl rollout status`：
- *   `get deploy -o json` 一次调用即可拿到 updated/available/ready/observedGeneration 与
- *   Progressing 条件，天然有界、不会因为「等 rollout 完成」把工具卡到超时；白名单里仍保留
- *   `rollout status` 供 v2 按需使用。
- * - **isCurrent 只比较 commit 前 7 位**：集群里能确定读到的是镜像 tag，构建侧能确定读到的是
- *   Git BuildData；两者都拿不到时返回 null（不猜）。
+ * 关键设计（都是被真实数据逼出来的）：
+ * - **环境**收敛 kube context + 命名空间范围；查询强制 `--context`，不依赖宿主机 current-context；
+ * - **服务自动发现**：按 `imageRepo` 精确反查 Deployment，再用「本次构建的 tag」收敛目标；
+ *   不再手写 Deployment 清单（taichu-studio 一次构建实际部署 5 个服务）；
+ * - **isCurrent 用 tag 严格相等**：比 v1 的时间窗口更硬——发现阶段就是按 tag 分组的；
+ * - rollout 从 Deployment status 推导（一次 list 即拿到），不为等 rollout 阻塞；
+ * - 显式 `targets` 仅作为镜像不可发现时的兜底。
+ *
+ * 所有外部依赖（Jenkins client、kubectl、git）都是注入的，单测全 mock。
  */
 import type { JenkinsClient } from '../client.js'
 import { buildBranchOf, buildCommitOf, buildParamsOf } from '../build-meta.js'
 import { resolveJob } from '../resolver.js'
-import type { GitRunner } from './git.js'
-import type { KubectlRunner } from './kubectl.js'
-import { parseKubectlJson } from './kubectl.js'
 import {
-  digestOfImage,
-  parseCommitFromTag,
-  parseTagTimestamp,
-  sameCommit,
-  tagBranchOf,
-  tagOfImage,
-} from './tag.js'
+  deploymentImagesOf,
+  isSameRepo,
+  pickBuildTag,
+  splitByBuildTag,
+  type BuildWindow,
+  type DeploymentImage,
+  type KubeDeploymentLike,
+  type KubeDeploymentList,
+} from './discover.js'
+import type { GitRunner } from './git.js'
+import { parseKubectlJson, type KubectlRunner } from './kubectl.js'
+import { parseTagTimestamp, sameCommit, tagBranchOf } from './tag.js'
 import { matchDeployTargets } from './targets.js'
 import type {
+  DeployEnvironment,
   DeployFacts,
+  DeploySiblingFacts,
   DeployTargetConfig,
   DeployTargetFacts,
   DeployTargetRef,
   RolloutState,
 } from './types.js'
 
-/**
- * 判断「镜像 tag 是不是这次构建打的」的时间窗口：
- * tag 时间戳（+08 分钟精度）落在 `[构建开始 - 5min, 构建结束 + 20min]` 内，且分支一致。
- * 为什么需要窗口：ai-dx 的 Jenkins 构建的是**流水线仓库**，Git BuildData 里的 commit
- * 与应用 commit 不同，无法用 commit 直接比对；tag 里的分支+时间是可用的最强信号。
- */
-const TAG_EARLY_TOLERANCE_MS = 5 * 60 * 1000
-const TAG_LATE_TOLERANCE_MS = 20 * 60 * 1000
-
 /** 聚合依赖（接线方在 apply 组装） */
 export interface DeployFactsDeps {
   getClient: (connection?: string) => Promise<JenkinsClient>
-  /** 显式配置的构建 → 目标映射（为空时本能力关闭） */
+  /** 显式配置的构建 → 部署映射（为空时本能力关闭） */
   targets: readonly DeployTargetConfig[]
+  /** 部署环境（kube context + 命名空间范围） */
+  environments: readonly DeployEnvironment[]
   kubectl: KubectlRunner
   git: GitRunner
-  /** 配置里的默认 kube context（目标未配 kubeContext 时使用） */
+  /** 配置里的默认 kube context（环境未指定时兜底；不推荐） */
   defaultContext?: string
   now?: () => number
 }
@@ -67,35 +66,20 @@ export interface DeployFactsInput {
   repoPath?: string
 }
 
-/** Kubernetes Deployment 的读取面（只声明用到的字段） */
-interface KubeDeployment {
-  metadata?: { name?: string; generation?: number; creationTimestamp?: string }
-  spec?: {
-    replicas?: number
-    selector?: { matchLabels?: Record<string, string> }
-    template?: { spec?: { containers?: Array<{ name?: string; image?: string }> } }
-  }
-  status?: {
-    observedGeneration?: number
-    replicas?: number
-    updatedReplicas?: number
-    readyReplicas?: number
-    availableReplicas?: number
-    unavailableReplicas?: number
-    conditions?: Array<{ type?: string; status?: string; reason?: string; message?: string }>
-  }
-}
+/** tag 时间窗口容差（分钟级 tag 时间戳 vs 构建秒级时间戳） */
+const TAG_EARLY_TOLERANCE_MS = 5 * 60 * 1000
+const TAG_LATE_TOLERANCE_MS = 20 * 60 * 1000
+/** 单次聚合最多查询的服务数（防止一次构建部署上百个 Deployment 时打爆 kubectl） */
+const MAX_TARGETS = 20
 
-/** Kubernetes PodList 的读取面 */
-interface KubePodList {
-  items?: Array<{
-    metadata?: { name?: string; creationTimestamp?: string }
-    status?: { phase?: string; containerStatuses?: Array<{ restartCount?: number }> }
-  }>
-}
-
-/** rollout 结论推导（纯函数，可单测） */
-export function rolloutStateOf(deployment: KubeDeployment): { state: RolloutState; replicas: number; updated: number; available: number; ready: number } {
+/** rollout 结论推导（纯函数） */
+export function rolloutStateOf(deployment: KubeDeploymentLike): {
+  state: RolloutState
+  replicas: number
+  updated: number
+  available: number
+  ready: number
+} {
   const replicas = typeof deployment.spec?.replicas === 'number' ? deployment.spec.replicas : 1
   const status = deployment.status ?? {}
   const updated = status.updatedReplicas ?? 0
@@ -112,15 +96,18 @@ export function rolloutStateOf(deployment: KubeDeployment): { state: RolloutStat
   return { state: complete ? 'complete' : 'progressing', replicas, updated, available, ready }
 }
 
-/** Pod 汇总（纯函数）：总数 / Running 数 / 重启总数 / 最差的一个 / 最新创建时间 */
-export function podSummaryOf(pods: KubePodList): {
+/** Pod 汇总（纯函数） */
+export function podSummaryOf(pods: KubeDeploymentList): {
   total: number
   running: number
   restarts: number
   worst: { name: string; phase: string; restarts: number } | null
   deployedAt: string | null
 } {
-  const items = pods.items ?? []
+  const items = (pods.items ?? []) as Array<{
+    metadata?: { name?: string; creationTimestamp?: string }
+    status?: { phase?: string; containerStatuses?: Array<{ restartCount?: number }> }
+  }>
   let running = 0
   let restarts = 0
   let worst: { name: string; phase: string; restarts: number } | null = null
@@ -148,48 +135,53 @@ export function podSummaryOf(pods: KubePodList): {
   return { total: items.length, running, restarts, worst, deployedAt: latest }
 }
 
-/** 从 Deployment 取主容器镜像（container 指定优先；缺省第一个） */
-function imageOfDeployment(
-  deployment: KubeDeployment,
-  container: string | undefined,
-  warnings: string[],
-  target: DeployTargetRef,
-): { image: string; containerName: string | undefined } {
-  const containers = deployment.spec?.template?.spec?.containers ?? []
-  if (containers.length === 0) {
-    warnings.push(`目标 ${target.namespace}/${target.deployment}：Deployment 没有容器定义`)
-    return { image: '', containerName: undefined }
-  }
-  if (container !== undefined) {
-    const matched = containers.find((item) => item.name === container)
-    if (matched?.image !== undefined) return { image: matched.image, containerName: matched.name }
-    warnings.push(`目标 ${target.namespace}/${target.deployment}：未找到容器 "${container}"，已回退主容器`)
-  }
-  const first = containers[0]
-  if (first?.image === undefined) {
-    warnings.push(`目标 ${target.namespace}/${target.deployment}：主容器没有镜像字段`)
-    return { image: '', containerName: first?.name }
-  }
-  return { image: first.image, containerName: first?.name }
+/** 构建时间窗口；缺时间戳返回 undefined（无法判定 tag） */
+export function buildWindowOf(
+  info: { timestamp?: number; duration?: number; building?: boolean },
+  now: number,
+): BuildWindow | undefined {
+  if (typeof info.timestamp !== 'number' || info.timestamp <= 0) return undefined
+  const end = info.building === true || typeof info.duration !== 'number' ? now : info.timestamp + info.duration
+  return { start: info.timestamp, end: Math.max(end, info.timestamp) }
 }
 
-/** selector → `k=v,k2=v2`（无效/缺失返回 undefined） */
-function selectorOf(deployment: KubeDeployment): string | undefined {
-  const labels = deployment.spec?.selector?.matchLabels
-  if (labels === undefined) return undefined
-  const parts = Object.entries(labels)
-    .filter(([key, value]) => key !== '' && value !== '')
-    .map(([key, value]) => `${key}=${value}`)
-  return parts.length === 0 ? undefined : parts.join(',')
+/**
+ * 「当前线上是不是这次构建部署的」判定（显式 targets 兜底路径使用）：
+ * 1. 构建 commit 与镜像 commit 直接相等 → true；
+ * 2. tag 的分支 + 时间戳落在构建窗口内 → true；
+ * 3. 时间戳存在但在窗口外 → false（已被覆盖）；
+ * 4. 其余 → null。
+ */
+export function currentVerdict(input: {
+  imageCommit: string | null
+  tag: string
+  buildBranch: string | null
+  pipelineCommit: string | null
+  window: BuildWindow | undefined
+}): { isCurrent: boolean | null; evidence: 'commit' | 'tag-window' | 'none' } {
+  if (input.imageCommit !== null && sameCommit(input.pipelineCommit, input.imageCommit)) {
+    return { isCurrent: true, evidence: 'commit' }
+  }
+  const window = input.window
+  if (window === undefined) return { isCurrent: null, evidence: 'none' }
+  const tagTime = parseTagTimestamp(input.tag)
+  if (tagTime === null) return { isCurrent: null, evidence: 'none' }
+  const tagBranch = tagBranchOf(input.tag)
+  if (tagBranch !== null && input.buildBranch !== null && tagBranch !== input.buildBranch) {
+    return { isCurrent: null, evidence: 'none' }
+  }
+  const within =
+    tagTime >= window.start - TAG_EARLY_TOLERANCE_MS && tagTime <= window.end + TAG_LATE_TOLERANCE_MS
+  return { isCurrent: within, evidence: 'tag-window' }
 }
 
-/** 一条构建的部署事实（无匹配目标时是 configured=false + warnings，不是抛错） */
+/** 一条构建的部署事实 */
 export async function collectDeployFacts(deps: DeployFactsDeps, input: DeployFactsInput): Promise<DeployFacts> {
   const warnings: string[] = []
   const client = await deps.getClient(input.connection)
-  const resolved = await resolveJob(client, input.jobName)
-  if (!resolved.resolved || resolved.fullName === undefined) throw new Error(resolved.message)
-  const fullName = resolved.fullName
+  const resolvedJob = await resolveJob(client, input.jobName)
+  if (!resolvedJob.resolved || resolvedJob.fullName === undefined) throw new Error(resolvedJob.message)
+  const fullName = resolvedJob.fullName
 
   let buildNumber = input.buildNumber
   if (buildNumber === undefined) {
@@ -201,51 +193,102 @@ export async function collectDeployFacts(deps: DeployFactsDeps, input: DeployFac
   const pipelineCommit = buildCommitOf(info)
   const branch = input.branch ?? buildBranchOf(info, params)
   const connection = input.connection ?? ''
+  const window = buildWindowOf(info, deps.now?.() ?? Date.now())
 
-  const matched = matchDeployTargets(deps.targets, { connection, jobName: fullName, params })
   const build = {
     connection,
     jobName: fullName,
     buildNumber: buildNumber ?? null,
     result: info.result ?? null,
-    // 应用 commit 由目标镜像反推（见 targets）；先占位，聚合完再回填
     commit: null as string | null,
     pipelineCommit,
     branch,
     ...(info.url === undefined ? {} : { url: info.url }),
   }
 
+  const matched = matchDeployTargets(deps.targets, { connection, jobName: fullName, params })
   if (matched.length === 0) {
     warnings.push(
       deps.targets.length === 0
         ? '未配置 deployTargets：本能力关闭'
-        : `构建没有匹配的部署目标（检查 deployTargets 的 connection/jobName/matches 配置）`,
+        : '构建没有匹配的部署映射（检查 deployTargets 的 connection/jobName/matches 配置）',
     )
-    return { configured: false, build, targets: [], warnings }
+    return { configured: false, environment: null, build, targets: [], siblings: [], warnings }
   }
 
-  const window = buildWindowOf(info, deps.now?.() ?? Date.now())
   const targets: DeployTargetFacts[] = []
+  const siblings: DeploySiblingFacts[] = []
+  let environmentName: string | null = null
+
   for (const config of matched) {
-    const resolved = await resolveContext(deps, config, warnings)
-    for (const target of config.targets) {
-      targets.push(
-        await factsOfTarget(
-          deps,
-          config,
-          target,
-          { pipelineCommit, buildBranch: branch, window, contextName: resolved.name, contextBlocked: resolved.blocked },
-          warnings,
-        ),
+    const env = deps.environments.find((item) => item.name === config.environment)
+    if (env === undefined) {
+      warnings.push(`部署映射引用了不存在的环境 "${config.environment}"：请在 environments 里定义`)
+      continue
+    }
+    environmentName = env.name
+    const contextName = env.kubeContext.trim() === '' ? (deps.defaultContext ?? '') : env.kubeContext.trim()
+    if (contextName === '') {
+      warnings.push(`环境 ${env.name} 没有 kubeContext：拒绝查询（避免用宿主机当前集群）`)
+      continue
+    }
+    const check = await deps.kubectl.ensureContext(contextName)
+    if (!check.ok) {
+      warnings.push(`环境 ${env.name} 的 kube context ${contextName} 不可用：${check.message}`)
+      continue
+    }
+    const kubeTarget = { context: contextName, ...(env.kubeconfig === undefined || env.kubeconfig === '' ? {} : { kubeconfig: env.kubeconfig }) }
+
+    // ① 显式 targets：不发现，直接按配置查（镜像不可发现时的兜底）
+    if (config.targets !== undefined && config.targets.length > 0) {
+      for (const target of config.targets) {
+        targets.push(
+          await factsOfExplicitTarget(deps, config, target, { pipelineCommit, buildBranch: branch, window, contextName, kubeTarget }, warnings),
+        )
+      }
+      continue
+    }
+
+    // ② 自动发现：列命名空间 → 精确匹配 imageRepo → 用本次 tag 收敛
+    const images = await discoverImages(deps, config, env, kubeTarget, warnings)
+    if (images.length === 0) continue
+    const buildTag = pickBuildTag(images, {
+      branch,
+      window,
+      earlyMs: TAG_EARLY_TOLERANCE_MS,
+      lateMs: TAG_LATE_TOLERANCE_MS,
+    })
+    if (buildTag === null) {
+      const tags = [...new Set(images.map((image) => image.tag).filter((tag) => tag !== ''))].slice(0, 8)
+      warnings.push(
+        `无法确定本次构建在环境 ${env.name} 的 tag（构建缺少时间戳，或 tag 与分支/时间不匹配）；当前仓库 tag：${tags.join(', ') || '无'}`,
       )
     }
+    const { targets: hit, siblings: rest } = splitByBuildTag(images, buildTag, config.exclude ?? [])
+    for (const image of hit.slice(0, MAX_TARGETS)) {
+      targets.push(
+        await factsOfDiscovered(deps, env.name, contextName, kubeTarget, image, { rollout: true }, warnings),
+      )
+    }
+    if (hit.length > MAX_TARGETS) warnings.push(`目标超过 ${MAX_TARGETS} 个，已截断（其余请单独查询）`)
+    for (const image of rest) {
+      siblings.push({
+        namespace: image.namespace,
+        deployment: image.deployment,
+        tag: image.tag,
+        commit: image.commit,
+        image: image.image,
+      })
+    }
+    if (buildTag !== null && hit.length === 0) {
+      warnings.push(`环境 ${env.name} 里没有 Deployment 使用本次构建的 tag ${buildTag}`)
+    }
   }
-  // 应用 commit：优先取「确认是本次构建部署」的目标，其次任一带 commit 的目标
-  const current = targets.find((target) => target.isCurrent === true && target.commit !== null)
-  const anyCommitted = targets.find((target) => target.commit !== null)
-  build.commit = current?.commit ?? anyCommitted?.commit ?? null
 
-  const facts: DeployFacts = { configured: true, build, targets, warnings }
+  const primary = targets.find((target) => target.commit !== null)
+  build.commit = primary?.commit ?? null
+
+  const facts: DeployFacts = { configured: true, environment: environmentName, build, targets, siblings, warnings }
 
   if (input.branch !== undefined) {
     const repoPath = input.repoPath ?? matched.find((config) => config.repoPath !== undefined)?.repoPath
@@ -268,62 +311,98 @@ export async function collectDeployFacts(deps: DeployFactsDeps, input: DeployFac
   return facts
 }
 
-/** 单个目标的部署事实（kubectl 失败也返回条目 + 告警，便于面板定位是哪个目标） */
-/**
- * 解析该组目标要查询的 kube context（集群）：
- * 1. 目标上显式 `kubeContext` 优先；
- * 2. 否则用 `kubectl.context` 默认值；
- * 3. 都没有 → 按宿主机 current-context 查询，并给**显式 warning**（可能查错集群）；
- * 4. 显式 context 必须存在于 kubeconfig，否则只告警不查询（绝不静默回退）。
- */
-async function resolveContext(
+/** 列出环境命名空间下属于该镜像仓库的 Deployment */
+async function discoverImages(
   deps: DeployFactsDeps,
   config: DeployTargetConfig,
+  env: DeployEnvironment,
+  kubeTarget: { context: string; kubeconfig?: string },
   warnings: string[],
-): Promise<{ name: string | null; blocked: boolean }> {
-  const explicit = config.kubeContext?.trim() ?? ''
-  const name = explicit !== '' ? explicit : (deps.defaultContext ?? '')
-  if (name === '') {
-    warnings.push('未配置 kubeContext：按宿主机 current-context 查询，可能与预期集群不符（建议显式配置）')
-    return { name: null, blocked: false }
+): Promise<DeploymentImage[]> {
+  if (env.namespaces.length === 0) {
+    warnings.push(`环境 ${env.name} 没有配置 namespaces：拒绝全集群扫描`)
+    return []
   }
-  const check = await deps.kubectl.ensureContext(name)
-  if (!check.ok) {
-    warnings.push(`kube context ${name} 不可用：${check.message}`)
-    // 显式指定却不存在：不查询、不回退（否则会把别的集群的事实当成这个集群的）
-    return { name, blocked: true }
+  const images: DeploymentImage[] = []
+  for (const namespace of env.namespaces) {
+    const listed = await deps.kubectl.listDeploys(namespace, kubeTarget)
+    if (!listed.ok) {
+      warnings.push(`环境 ${env.name} 列 Deployment（${namespace}）失败：${listed.message}`)
+      continue
+    }
+    const parsed = parseKubectlJson<KubeDeploymentList>(listed.stdout)
+    if (parsed === undefined) {
+      warnings.push(`环境 ${env.name}（${namespace}）的 Deployment 列表不是合法 JSON`)
+      continue
+    }
+    const found = deploymentImagesOf(namespace, parsed).filter((image) => isSameRepo(image.image, config.imageRepo))
+    if (found.length === 0) {
+      warnings.push(`环境 ${env.name}（${namespace}）没有镜像仓库为 ${config.imageRepo} 的 Deployment`)
+    }
+    images.push(...found)
   }
-  return { name, blocked: false }
+  return images
 }
 
-/** 构建时间窗口（用于 tag 时间比对）；缺时间戳时返回 undefined（无法判定） */
-export function buildWindowOf(
-  info: { timestamp?: number; duration?: number; building?: boolean },
-  now: number,
-): { start: number; end: number } | undefined {
-  if (typeof info.timestamp !== 'number' || info.timestamp <= 0) return undefined
-  const end = info.building === true || typeof info.duration !== 'number' ? now : info.timestamp + info.duration
-  return { start: info.timestamp, end: Math.max(end, info.timestamp) }
+/** 自动发现出的目标：tag 即本次构建（证据 'tag'），再补 rollout / Pod 汇总 */
+async function factsOfDiscovered(
+  deps: DeployFactsDeps,
+  environmentName: string,
+  contextName: string,
+  kubeTarget: { context: string; kubeconfig?: string },
+  image: DeploymentImage,
+  options: { rollout: boolean },
+  warnings: string[],
+): Promise<DeployTargetFacts> {
+  const base: DeployTargetFacts = {
+    connection: '',
+    environment: environmentName,
+    cluster: contextName,
+    namespace: image.namespace,
+    deployment: image.deployment,
+    image: image.image,
+    tag: image.tag,
+    commit: image.commit,
+    digest: null,
+    rollout: { state: 'unknown', updatedReplicas: 0, availableReplicas: 0, readyReplicas: 0, replicas: 0 },
+    pods: { total: 0, running: 0, restarts: 0, worst: null },
+    deployedAt: null,
+    isCurrent: true,
+    isCurrentEvidence: 'tag',
+  }
+  if (!options.rollout) return base
+
+  const detail = await deps.kubectl.getDeploy(image.namespace, image.deployment, kubeTarget)
+  if (!detail.ok) {
+    warnings.push(`目标 ${image.namespace}/${image.deployment}：${detail.message}`)
+    return base
+  }
+  const deployment = parseKubectlJson<KubeDeploymentLike>(detail.stdout)
+  if (deployment === undefined) {
+    warnings.push(`目标 ${image.namespace}/${image.deployment}：kubectl 输出不是合法 JSON`)
+    return base
+  }
+  return { ...base, ...(await metricsOf(deps, image.namespace, deployment, kubeTarget, warnings)) }
 }
 
-async function factsOfTarget(
+/** 显式配置的目标：仍按 v1 口径（commit / tag 窗口）判定 isCurrent */
+async function factsOfExplicitTarget(
   deps: DeployFactsDeps,
   config: DeployTargetConfig,
   target: DeployTargetRef,
   context: {
     pipelineCommit: string | null
     buildBranch: string | null
-    window: { start: number; end: number } | undefined
-    contextName: string | null
-    contextBlocked: boolean
+    window: BuildWindow | undefined
+    contextName: string
+    kubeTarget: { context: string; kubeconfig?: string }
   },
   warnings: string[],
 ): Promise<DeployTargetFacts> {
-  const connection = config.connection ?? ''
-  const contextName = context.contextName
-  const empty: DeployTargetFacts = {
-    connection,
-    cluster: contextName ?? null,
+  const base: DeployTargetFacts = {
+    connection: config.connection ?? '',
+    environment: config.environment,
+    cluster: context.contextName,
     namespace: target.namespace,
     deployment: target.deployment,
     ...(target.container === undefined ? {} : { container: target.container }),
@@ -337,41 +416,75 @@ async function factsOfTarget(
     isCurrent: null,
     isCurrentEvidence: 'none',
   }
-
-  if (context.contextBlocked) return empty
-  const kubeTarget = contextName === null ? undefined : { context: contextName }
-  const deployResult = await deps.kubectl.getDeploy(target.namespace, target.deployment, kubeTarget)
-  if (!deployResult.ok) {
-    warnings.push(`目标 ${target.namespace}/${target.deployment}：${deployResult.message}`)
-    return empty
+  const detail = await deps.kubectl.getDeploy(target.namespace, target.deployment, context.kubeTarget)
+  if (!detail.ok) {
+    warnings.push(`目标 ${target.namespace}/${target.deployment}：${detail.message}`)
+    return base
   }
-  const deployment = parseKubectlJson<KubeDeployment>(deployResult.stdout)
+  const deployment = parseKubectlJson<KubeDeploymentLike>(detail.stdout)
   if (deployment === undefined) {
     warnings.push(`目标 ${target.namespace}/${target.deployment}：kubectl 输出不是合法 JSON`)
-    return empty
+    return base
   }
+  const images = deploymentImagesOf(target.namespace, { items: [deployment] }, target.container)
+  const image = images[0]
+  if (image === undefined) {
+    warnings.push(`目标 ${target.namespace}/${target.deployment}：没有可用镜像`)
+    return base
+  }
+  const verdict = currentVerdict({
+    imageCommit: image.commit,
+    tag: image.tag,
+    buildBranch: context.buildBranch,
+    pipelineCommit: context.pipelineCommit,
+    window: context.window,
+  })
+  if (verdict.isCurrent === false) {
+    warnings.push(`目标 ${target.namespace}/${target.deployment} 已被后续部署覆盖：当前 ${image.tag || '未知镜像'}`)
+  }
+  const metrics = await metricsOf(deps, target.namespace, deployment, context.kubeTarget, warnings)
+  return {
+    ...base,
+    image: image.image,
+    tag: image.tag,
+    commit: image.commit,
+    isCurrent: verdict.isCurrent,
+    isCurrentEvidence: verdict.evidence,
+    ...metrics,
+  }
+}
 
-  const { image, containerName } = imageOfDeployment(deployment, target.container, warnings, target)
-  const tag = tagOfImage(image)
-  const commit = parseCommitFromTag(tag)
-  const digest = digestOfImage(image)
-  if (image !== '' && digest === null) warnings.push(`目标 ${target.namespace}/${target.deployment}：镜像 digest 不可得`)
-
+/** rollout + Pod 汇总（可选：rollout=false 时只返回 base） */
+async function metricsOf(
+  deps: DeployFactsDeps,
+  namespace: string,
+  deployment: KubeDeploymentLike,
+  kubeTarget: { context: string; kubeconfig?: string },
+  warnings: string[],
+): Promise<{
+  rollout: DeployTargetFacts['rollout']
+  pods: DeployTargetFacts['pods']
+  deployedAt: string | null
+  digest: string | null
+}> {
   const rollout = rolloutStateOf(deployment)
-
+  const name = deployment.metadata?.name ?? ''
   let pods: DeployTargetFacts['pods'] = { total: 0, running: 0, restarts: 0, worst: null }
   let deployedAt: string | null = null
-  const selector = selectorOf(deployment)
-  if (selector === undefined) {
-    warnings.push(`目标 ${target.namespace}/${target.deployment}：Deployment 没有 selector，跳过 Pod 汇总`)
+  const labels = deployment.spec?.selector?.matchLabels
+  const selector = labels === undefined
+    ? undefined
+    : Object.entries(labels).filter(([key, value]) => key !== '' && value !== '').map(([key, value]) => `${key}=${value}`).join(',')
+  if (selector === undefined || selector === '') {
+    warnings.push(`目标 ${namespace}/${name}：Deployment 没有 selector，跳过 Pod 汇总`)
   } else {
-    const podsResult = await deps.kubectl.getPods(target.namespace, selector, kubeTarget)
+    const podsResult = await deps.kubectl.getPods(namespace, selector, kubeTarget)
     if (!podsResult.ok) {
-      warnings.push(`目标 ${target.namespace}/${target.deployment} 的 Pod 列表：${podsResult.message}`)
+      warnings.push(`目标 ${namespace}/${name} 的 Pod 列表：${podsResult.message}`)
     } else {
-      const list = parseKubectlJson<KubePodList>(podsResult.stdout)
+      const list = parseKubectlJson<KubeDeploymentList>(podsResult.stdout)
       if (list === undefined) {
-        warnings.push(`目标 ${target.namespace}/${target.deployment}：Pod 输出不是合法 JSON`)
+        warnings.push(`目标 ${namespace}/${name}：Pod 输出不是合法 JSON`)
       } else {
         const summary = podSummaryOf(list)
         pods = { total: summary.total, running: summary.running, restarts: summary.restarts, worst: summary.worst }
@@ -379,21 +492,7 @@ async function factsOfTarget(
       }
     }
   }
-
-  const verdict = currentVerdict({ imageCommit: commit, tag, buildBranch: context.buildBranch, pipelineCommit: context.pipelineCommit, window: context.window })
-  if (verdict.isCurrent === false) {
-    warnings.push(
-      `目标 ${target.namespace}/${target.deployment} 已被后续部署覆盖：当前 ${tag === '' ? '未知镜像' : tag}${context.pipelineCommit === null ? '' : `，本次构建 ${context.pipelineCommit}`}`,
-    )
-  }
-
   return {
-    ...empty,
-    ...(containerName === undefined ? {} : { container: containerName }),
-    image,
-    tag,
-    commit,
-    digest,
     rollout: {
       state: rollout.state,
       updatedReplicas: rollout.updated,
@@ -403,34 +502,6 @@ async function factsOfTarget(
     },
     pods,
     deployedAt,
-    isCurrent: verdict.isCurrent,
-    isCurrentEvidence: verdict.evidence,
+    digest: null,
   }
-}
-
-/**
- * 「当前线上是不是这次构建部署的」判定（纯函数，可单测）：
- * 1. 构建 commit 与镜像 commit 直接相等 → true（强证据）；
- * 2. 否则看 tag 的分支与时间戳是否落在本次构建窗口内 → true（弱证据）；
- * 3. 时间戳存在但落在窗口外 → false（已被后续部署覆盖）；
- * 4. 其余 → null（不猜）。
- */
-export function currentVerdict(input: {
-  imageCommit: string | null
-  tag: string
-  buildBranch: string | null
-  pipelineCommit: string | null
-  window: { start: number; end: number } | undefined
-}): { isCurrent: boolean | null; evidence: 'commit' | 'tag-window' | 'none' } {
-  if (input.imageCommit !== null && sameCommit(input.pipelineCommit, input.imageCommit)) {
-    return { isCurrent: true, evidence: 'commit' }
-  }
-  const tagTime = parseTagTimestamp(input.tag)
-  if (tagTime === null || input.window === undefined) return { isCurrent: null, evidence: 'none' }
-  const tagBranch = tagBranchOf(input.tag)
-  const branchMatches = tagBranch === null || input.buildBranch === null || tagBranch === input.buildBranch
-  if (!branchMatches) return { isCurrent: null, evidence: 'none' }
-  const within =
-    tagTime >= input.window.start - TAG_EARLY_TOLERANCE_MS && tagTime <= input.window.end + TAG_LATE_TOLERANCE_MS
-  return { isCurrent: within, evidence: 'tag-window' }
 }

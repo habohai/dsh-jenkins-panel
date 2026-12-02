@@ -194,7 +194,7 @@ describe('triggered.*（总览，跨连接混合）', () => {
     const { route } = createBed({
       deploy: {
         facts: vi.fn(),
-        getConfig: () => ({ targets: [{ jobName: 'ai-dx' }], kubectl }),
+        getConfig: () => ({ environments: [], targets: [{ jobName: 'ai-dx' }], kubectl }),
       },
     })
     const res = await invoke(route, 'POST', '/jenkins/api/deploy.get', {})
@@ -227,7 +227,9 @@ describe('triggered.*（总览，跨连接混合）', () => {
         pipelineCommit: null,
         branch: null,
       },
+      environment: null,
       targets: [],
+      siblings: [],
       warnings: [],
     }))
     const { route } = createBed({ deploy: { facts } })

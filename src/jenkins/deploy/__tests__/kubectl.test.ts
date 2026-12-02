@@ -50,7 +50,7 @@ describe('createKubectlRunner（参数数组、无 shell、白名单）', () => 
     expect(result.ok).toBe(true)
     expect(exec).toHaveBeenCalledWith(
       'kubectl',
-      ['--kubeconfig', '/tmp/kubeconfig', '-n', 'infra', 'get', 'deploy', 'kubeflow-dashboard', '-o', 'json'],
+      ['--kubeconfig', '/tmp/kubeconfig', '--request-timeout', '8s', '-n', 'infra', 'get', 'deploy', 'kubeflow-dashboard', '-o', 'json'],
       expect.objectContaining({ timeout: 8_000 }),
     )
   })
@@ -73,7 +73,7 @@ describe('createKubectlRunner（参数数组、无 shell、白名单）', () => 
     await runner.getPods('infra', 'app=demo')
     expect(exec).toHaveBeenCalledWith(
       'kubectl',
-      ['-n', 'infra', 'get', 'pods', '-l', 'app=demo', '-o', 'json'],
+      ['--request-timeout', '8s', '-n', 'infra', 'get', 'pods', '-l', 'app=demo', '-o', 'json'],
       expect.anything(),
     )
   })
@@ -112,6 +112,32 @@ describe('classifyKubectlError', () => {
     expect(classifyKubectlError({ stderr: 'Error from server (NotFound): deployments.apps "x" not found' }).kind).toBe('not-found')
     expect(classifyKubectlError({ stderr: 'Unable to connect to the server: dial tcp: i/o timeout' }).kind).toBe('unavailable')
     expect(classifyKubectlError({ stderr: 'weird failure' }).kind).toBe('failed')
+  })
+})
+
+describe('listDeploys 缓存（避免面板 5s 刷新放大集群查询）', () => {
+  it('TTL 内复用结果，避免重复调用 kubectl', async () => {
+    const exec = okExec('{"items":[]}')
+    const runner = createKubectlRunner(config, exec)
+    await runner.listDeploys('infra', { context: 'ai-dx' })
+    await runner.listDeploys('infra', { context: 'ai-dx' })
+    expect(exec).toHaveBeenCalledTimes(1)
+    // 不同 context / namespace 视为不同 key
+    await runner.listDeploys('infra', { context: 'pre' })
+    await runner.listDeploys('other', { context: 'ai-dx' })
+    expect(exec).toHaveBeenCalledTimes(3)
+  })
+
+  it('失败不缓存（下轮立即重试）', async () => {
+    let calls = 0
+    const exec = vi.fn<ExecFileFn>(async () => {
+      calls += 1
+      throw Object.assign(new Error('boom'), { code: 1, stderr: 'error' })
+    })
+    const runner = createKubectlRunner(config, exec)
+    await runner.listDeploys('infra', { context: 'ai-dx' })
+    await runner.listDeploys('infra', { context: 'ai-dx' })
+    expect(calls).toBe(2)
   })
 })
 
