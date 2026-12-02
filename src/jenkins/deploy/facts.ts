@@ -196,16 +196,48 @@ export async function collectDeployFacts(deps: DeployFactsDeps, input: DeployFac
   if (!resolvedJob.resolved || resolvedJob.fullName === undefined) throw new Error(resolvedJob.message)
   const fullName = resolvedJob.fullName
 
+  const connection = input.connection ?? ''
+  /** 构建已被 Jenkins 清理（Discard old builds）时的事实：不抛错，返回明确告警 */
+  const goneFacts = (number: number | undefined): DeployFacts => ({
+    configured: false,
+    environment: null,
+    mappingSource: null,
+    needsConfig: false,
+    candidates: [],
+    build: {
+      connection,
+      jobName: fullName,
+      buildNumber: number ?? null,
+      result: null,
+      commit: null,
+      pipelineCommit: null,
+      branch: null,
+    },
+    targets: [],
+    siblings: [],
+    warnings: [`构建 ${fullName}#${number ?? '?'} 在 Jenkins 上已不存在（可能被清理策略删除），无法读取部署事实`],
+  })
+  const isGone = (err: unknown): boolean => /未找到|404|not found/i.test(err instanceof Error ? err.message : String(err))
+
   let buildNumber = input.buildNumber
   if (buildNumber === undefined) {
-    const latest = await client.getBuildStatus(fullName)
-    buildNumber = latest.number
+    try {
+      buildNumber = (await client.getBuildStatus(fullName)).number
+    } catch (err) {
+      if (isGone(err)) return goneFacts(buildNumber)
+      throw err
+    }
   }
-  const info = await client.getBuildInfo(fullName, buildNumber)
+  let info
+  try {
+    info = await client.getBuildInfo(fullName, buildNumber)
+  } catch (err) {
+    if (isGone(err)) return goneFacts(buildNumber)
+    throw err
+  }
   const params = buildParamsOf(info)
   const pipelineCommit = buildCommitOf(info)
   const branch = input.branch ?? buildBranchOf(info, params)
-  const connection = input.connection ?? ''
   const window = buildWindowOf(info, deps.now?.() ?? Date.now())
   const appName = typeof params.app_name === 'string' && params.app_name !== '' ? params.app_name : null
 

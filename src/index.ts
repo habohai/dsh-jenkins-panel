@@ -24,6 +24,9 @@ import {
   archiveSettings,
   saveSettings,
   settingsFile,
+  deployFile,
+  loadDeployConfigFile,
+  saveDeployConfigFile,
   writeConnectionsToConfig,
   writeDeployConfigToConfig,
   type ConfigEditorFace,
@@ -373,14 +376,24 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       triggerRegistry.dispose()
     }
   }, 'dsh-jenkins-panel: trigger registry lifecycle')
-  // 部署事实（可选，默认关闭）：kubectl/git 只读执行器 + 配置映射；未配置时不注册工具
-  const deployConfigured = config.deployTargets.length > 0
-  const kubectlRunner = createKubectlRunner({
-    binary: config.kubectl.binary,
-    kubeconfig: config.kubectl.kubeconfig,
-    timeoutMs: config.kubectl.timeoutMs,
-    context: config.kubectl.context,
+  // 部署事实（可选，默认关闭）：kubectl/git 只读执行器 + 配置映射；未配置时不注册工具。
+  // 配置来源：Config（profile patch）优先；无 ConfigEditor 时退回 deploy.json 文件（可在设置页保存）。
+  const savedDeploy = await loadDeployConfigFile(deployFile(profileDataDir()), (m) => console.log(`[dsh-jenkins-panel] ${m}`))
+  let currentEnvironments = (savedDeploy?.environments.length ?? 0) > 0
+    ? (savedDeploy?.environments as typeof config.environments)
+    : config.environments
+  let currentConnectionEnvironments = Object.keys(savedDeploy?.connectionEnvironments ?? {}).length > 0
+    ? savedDeploy!.connectionEnvironments
+    : config.connectionEnvironments
+  let currentKubectl = (savedDeploy?.kubectl as typeof config.kubectl | undefined) ?? config.kubectl
+  const deployConfigured = config.deployTargets.length > 0 || currentEnvironments.length > 0
+  const buildKubectlRunner = () => createKubectlRunner({
+    binary: currentKubectl.binary,
+    kubeconfig: currentKubectl.kubeconfig,
+    timeoutMs: currentKubectl.timeoutMs,
+    context: currentKubectl.context,
   })
+  let kubectlRunner = buildKubectlRunner()
   const gitRunner = createGitRunner((file, args, options) => new Promise((resolve, reject) => {
     // 与 kubectl 同一执行约定：参数数组、无 shell、超时与输出上限由调用方给定
     execFile(file, [...args], { timeout: options.timeout, maxBuffer: options.maxBuffer, encoding: 'utf8' }, (err, stdout, stderr) => {
@@ -393,8 +406,8 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       {
         getClient,
         targets: config.deployTargets,
-        environments: config.environments,
-        connectionEnvironments: config.connectionEnvironments,
+        environments: currentEnvironments,
+        connectionEnvironments: currentConnectionEnvironments,
         hintsOfSession: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
         saveHint: (hint) => triggerRegistry.recordDeployHint(hint),
         getBuildLog: async (connection, jobName, buildNumber, tail) => {
@@ -403,7 +416,7 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
         },
         kubectl: kubectlRunner,
         git: gitRunner,
-        defaultContext: config.kubectl.context.trim() === '' ? undefined : config.kubectl.context.trim(),
+        defaultContext: currentKubectl.context.trim() === '' ? undefined : currentKubectl.context.trim(),
       },
       input,
     )
@@ -481,10 +494,10 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
     deploy: {
       facts: collectFacts,
       getConfig: () => ({
-        environments: config.environments,
-        connectionEnvironments: config.connectionEnvironments,
+        environments: currentEnvironments,
+        connectionEnvironments: currentConnectionEnvironments,
         targets: config.deployTargets,
-        kubectl: config.kubectl,
+        kubectl: currentKubectl,
       }),
       hints: {
         list: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
@@ -492,15 +505,28 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
         remove: (sessionId, key) => triggerRegistry.deleteDeployHints(sessionId, key),
       },
       updateConfig: async (next) => {
-        if (editor === undefined) {
-          throw new Error('configEditor 不可用：请在 profile 的 cordis.patch.yml 手改 deployTargets / kubectl')
+        const environments = ((next as { environments?: unknown }).environments ?? []) as typeof config.environments
+        const connectionEnvironments = ((next as { connectionEnvironments?: unknown }).connectionEnvironments ?? {}) as typeof config.connectionEnvironments
+        const kubectl = next.kubectl as typeof config.kubectl
+        if (editor !== undefined) {
+          await writeDeployConfigToConfig(editor, name, {
+            environments,
+            connectionEnvironments,
+            deployTargets: next.targets,
+            kubectl,
+          })
+        } else {
+          // 无 ConfigEditor（部分运行环境）：写入 deploy.json，并即时生效（无需重载）
+          await saveDeployConfigFile(deployFile(profileDataDir()), {
+            environments,
+            connectionEnvironments,
+            kubectl: kubectl as unknown as Record<string, unknown>,
+          }, (m) => console.log(`[dsh-jenkins-panel] ${m}`))
         }
-        await writeDeployConfigToConfig(editor, name, {
-          environments: (next as { environments?: unknown }).environments ?? config.environments,
-          connectionEnvironments: (next as { connectionEnvironments?: unknown }).connectionEnvironments ?? config.connectionEnvironments,
-          deployTargets: next.targets,
-          kubectl: next.kubectl,
-        })
+        currentEnvironments = environments
+        currentConnectionEnvironments = connectionEnvironments
+        currentKubectl = kubectl
+        kubectlRunner = buildKubectlRunner()
       },
     },
     settings: {

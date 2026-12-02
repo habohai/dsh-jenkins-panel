@@ -296,6 +296,17 @@ describe('collectDeployFacts：自动发现（需求 v2）', () => {
   })
 })
 
+describe('构建已被 Jenkins 清理（404）', () => {
+  it('返回明确告警而不是抛错', async () => {
+    const client = clientStub()
+    client.getBuildInfo = vi.fn(async () => { throw new Error('资源未找到（含 URL）——任务名可能是路径，尝试验证') })
+    const facts = await collectDeployFacts(deps({ getClient: async () => client }), input)
+    expect(facts.configured).toBe(false)
+    expect(facts.targets).toEqual([])
+    expect(facts.warnings.join('\n')).toContain('已不存在')
+  })
+})
+
 describe('会话侧映射与日志自动学习（v3）', () => {
   const LOG = [
     '#24 pushing manifest for registry-dx.wair.ac.cn/taichu-studio/taichu-studio:dev-564fe78-202612011833-amd@sha256:aa',

@@ -116,3 +116,20 @@ describe('adoptOrMigrateSaved（settings.json → Config 收编）', () => {
     await expect(loadSettings(file)).resolves.toEqual(SAVED)
   })
 })
+
+
+describe('deploy.json 文件兜底', () => {
+  it('写入后可读回（无 ConfigEditor 时的持久化）', async () => {
+    const { saveDeployConfigFile, loadDeployConfigFile, deployFile } = await import('../settings.js')
+    const dir = await mkdtemp(join(tmpdir(), 'jenkins-deploy-'))
+    dirs.push(dir)
+    const file = deployFile(dir)
+    const value = {
+      environments: [{ name: 'ai-dx-test', kubeContext: 'ai-dx', namespaces: ['infra'] }],
+      connectionEnvironments: { 'ai-dx': 'ai-dx-test' },
+      kubectl: { binary: 'kubectl', kubeconfig: '/tmp/k.yaml', timeoutMs: 8000, context: 'ai-dx' },
+    }
+    await saveDeployConfigFile(file, value)
+    expect(await loadDeployConfigFile(file)).toEqual(value)
+  })
+})
