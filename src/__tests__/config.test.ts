@@ -22,6 +22,7 @@ const VALID_CONFIG: ConfigShape = {
   registry: { maxPerSession: 200, ttlDays: 30, pollIntervalMs: 5_000, trackExternal: true, externalScanIntervalMs: 30_000 },
   analysis: { enabled: true, tailLines: 100 },
   environments: [],
+  connectionEnvironments: {},
   deployTargets: [],
   kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8_000, context: '' },
   notifications: { enabled: true, onSuccess: true, onFailure: false, onAborted: false, onStarted: true, startedThresholdMs: 30_000, debounceMs: 2_000 },
@@ -163,6 +164,7 @@ describe('部署事实配置（需求 §7）', () => {
   it('默认关闭：deployTargets 为空、kubectl 有安全默认值', () => {
     const config = Config({} as ConfigShape)
     expect(config.deployTargets).toEqual([])
+    expect(config.connectionEnvironments).toEqual({})
     expect(config.kubectl).toEqual({ binary: 'kubectl', kubeconfig: '', timeoutMs: 8_000, context: '' })
   })
 

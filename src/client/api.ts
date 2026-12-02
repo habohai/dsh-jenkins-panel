@@ -475,6 +475,9 @@ export interface DeploySiblingFacts {
 export interface DeployFacts {
   configured: boolean
   environment: string | null
+  mappingSource: 'session-log' | 'session-confirmed' | 'global' | null
+  needsConfig: boolean
+  candidates: DeployCandidateFacts[]
   siblings: DeploySiblingFacts[]
   build?: {
     connection: string
@@ -512,9 +515,36 @@ export interface DeployTargetConfig {
   repoPath?: string
 }
 
+/** 会话侧学习到的部署映射 */
+export interface DeployHint {
+  sessionId: string
+  connection: string
+  jobName: string
+  appName: string | null
+  imageRepo: string
+  environment: string | null
+  namespace: string | null
+  deployments: string[]
+  buildNumber: number | null
+  tag: string | null
+  confidence: 'log' | 'confirmed'
+  learnedAt: number
+}
+
+/** 待确认的候选映射 */
+export interface DeployCandidateFacts {
+  imageRepo: string
+  tag: string | null
+  commit: string | null
+  namespace: string | null
+  deployments: string[]
+  environmentToken: string | null
+}
+
 /** 部署相关配置（deploy.get / deploy.update 形状） */
 export interface DeployConfigPayload {
   environments: DeployEnvironmentConfig[]
+  connectionEnvironments: Record<string, string>
   targets: DeployTargetConfig[]
   kubectl: { binary: string; kubeconfig: string; timeoutMs: number; context: string }
 }
@@ -530,6 +560,35 @@ export function updateDeployConfig(
   opts: ApiCallOptions = {},
 ): Promise<{ ok: boolean; message: string }> {
   return callApi<{ ok: boolean; message: string }>('deploy.update', config as unknown as Record<string, unknown>, opts)
+}
+
+/** deploy.hints：当前会话已学习/已确认的部署映射 */
+export function fetchDeployHints(sessionId: string, opts: ApiCallOptions = {}): Promise<DeployHint[]> {
+  return callApi<DeployHint[]>('deploy.hints', {}, { ...opts, sessionId })
+}
+
+/** deploy.hint.confirm：把候选映射保存到当前会话（人工确认） */
+export function confirmDeployHint(
+  sessionId: string,
+  hint: {
+    connection: string
+    jobName: string
+    appName: string | null
+    imageRepo: string
+    environment: string | null
+    namespace: string | null
+    deployments: string[]
+    buildNumber: number | null
+    tag: string | null
+  },
+  opts: ApiCallOptions = {},
+): Promise<{ ok: boolean }> {
+  return callApi<{ ok: boolean }>('deploy.hint.confirm', hint as unknown as Record<string, unknown>, { ...opts, sessionId })
+}
+
+/** deploy.hint.delete：删除当前会话的映射 */
+export function deleteDeployHint(sessionId: string, key: { connection: string; jobName: string; appName: string | null }, opts: ApiCallOptions = {}) {
+  return callApi<{ deleted: number }>('deploy.hint.delete', key as unknown as Record<string, unknown>, { ...opts, sessionId })
 }
 
 /** deploy.facts：一次构建的部署事实（只读；未配置 deployTargets 时 configured=false） */

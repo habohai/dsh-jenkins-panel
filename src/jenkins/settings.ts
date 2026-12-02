@@ -115,13 +115,14 @@ export async function writeConnectionsToConfig(
 export async function writeDeployConfigToConfig(
   editor: ConfigEditorFace,
   packageName: string,
-  next: { environments?: unknown; deployTargets: unknown; kubectl: unknown },
+  next: { environments?: unknown; connectionEnvironments?: unknown; deployTargets: unknown; kubectl: unknown },
 ): Promise<void> {
   const entry = editor.entries().find((e) => e.options.name === packageName)
   if (!entry) throw new Error('未在 profile patch 中定位到本插件条目')
   await editor.edit(entry, (current) => ({
     ...current,
     ...(next.environments === undefined ? {} : { environments: next.environments }),
+    ...(next.connectionEnvironments === undefined ? {} : { connectionEnvironments: next.connectionEnvironments }),
     deployTargets: next.deployTargets,
     kubectl: next.kubectl,
   }))

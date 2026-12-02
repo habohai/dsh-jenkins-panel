@@ -91,6 +91,43 @@ async function diskRecords(): Promise<TriggerRecord[]> {
   return parsed.records
 }
 
+describe('会话部署映射（v3 hint 存储）', () => {
+  it('按会话隔离、同 key 覆盖、可删除，并随文件持久化', async () => {
+    const registry = await createTriggerRegistry(makeOptions())
+    const base = {
+      sessionId: 's1', connection: 'ai-dx', jobName: 'ai-dx', appName: 'taichu-studio',
+      imageRepo: 'r/a/b', environment: 'env', namespace: 'infra', deployments: ['d1'],
+      buildNumber: 1, tag: 'dev-564fe78-202612011833-amd', confidence: 'log' as const, learnedAt: 1,
+    }
+    await registry.recordDeployHint(base)
+    await registry.recordDeployHint({ ...base, imageRepo: 'r/a/b2', learnedAt: 2 })
+    await registry.recordDeployHint({ ...base, sessionId: 's2' })
+    expect(registry.deployHintsOf('s1')).toHaveLength(1)
+    expect(registry.deployHintsOf('s1')[0].imageRepo).toBe('r/a/b2')
+    expect(registry.deployHintsOf('s2')).toHaveLength(1)
+    expect(registry.deployHintsOf('nope')).toEqual([])
+
+    // 重新加载：仍在
+    const reloaded = await createTriggerRegistry(makeOptions())
+    expect(reloaded.deployHintsOf('s1')[0].imageRepo).toBe('r/a/b2')
+
+    expect(await registry.deleteDeployHints('s1')).toBe(1)
+    expect(registry.deployHintsOf('s1')).toEqual([])
+  })
+
+  it('TTL sweep 会清理过期映射', async () => {
+    const registry = await createTriggerRegistry(makeOptions({ ttlDays: 1 }))
+    await registry.recordDeployHint({
+      sessionId: 's1', connection: 'c', jobName: 'j', appName: null, imageRepo: 'r/a/b',
+      environment: null, namespace: null, deployments: [], buildNumber: null, tag: null,
+      confidence: 'log', learnedAt: now.getTime() - 3 * 24 * 60 * 60 * 1000,
+    })
+    expect(registry.deployHintsOf('s1')).toHaveLength(1)
+    registry.sweep()
+    expect(registry.deployHintsOf('s1')).toEqual([])
+  })
+})
+
 describe('recordTrigger 与持久化', () => {
   it('writes a queued record (no buildNumber) and persists to disk', async () => {
     const registry = await createTriggerRegistry(makeOptions())

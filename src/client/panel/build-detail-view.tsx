@@ -29,6 +29,7 @@ import {
   deleteTriggered,
   fetchBuildStages,
   fetchBuildStatus,
+  confirmDeployHint,
   fetchDeployFacts,
   fetchJobInfo,
   isNotFoundError,
@@ -368,6 +369,8 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
   // 部署事实（可选能力）：未配置 deployTargets 时路由返回 configured=false，区块不渲染
   const [deployFacts, setDeployFacts] = useState<DeployFacts | null>(null)
   const [deployError, setDeployError] = useState<string | null>(null)
+  const [deployReload, setDeployReload] = useState(0)
+  const [deployConfirming, setDeployConfirming] = useState(false)
   /** Jenkins server clock - browser clock; live elapsed must not trust the browser clock. */
   const [clockOffset, setClockOffset] = useState(0)
   const [stages, setStages] = useState<BuildStage[]>([])
@@ -430,7 +433,7 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
     return () => {
       cancelled = true
     }
-  }, [connection, jobName, buildNumber, sessionId, queued, reload])
+  }, [connection, jobName, buildNumber, sessionId, queued, reload, deployReload])
 
   // 构建阶段：进入详情时拉一次；构建中随状态轮询一起刷新。Freestyle 无阶段 → 空数组（不渲染）。
   useEffect(() => {
@@ -449,7 +452,7 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
     return () => {
       cancelled = true
     }
-  }, [connection, jobName, buildNumber, sessionId, queued, reload])
+  }, [connection, jobName, buildNumber, sessionId, queued, reload, deployReload])
 
   useEffect(() => {
     if (!building || queued || buildNumber === undefined) return
@@ -592,14 +595,43 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
     return () => {
       cancelled = true
     }
-  }, [connection, jobName, buildNumber, sessionId, queued, reload])
+  }, [connection, jobName, buildNumber, sessionId, queued, reload, deployReload])
 
-  const deploySection = deployFacts !== null && deployFacts.configured && deployFacts.targets.length > 0 ? (
+  const confirmCandidate = async (candidate: DeployFacts['candidates'][number]) => {
+    if (sessionId === undefined) return
+    setDeployConfirming(true)
+    setDeployError(null)
+    try {
+      await confirmDeployHint(sessionId, {
+        connection,
+        jobName,
+        appName: (entry.params as Record<string, unknown> | undefined)?.['app_name'] as string | undefined ?? null,
+        imageRepo: candidate.imageRepo,
+        environment: deployFacts?.environment ?? null,
+        namespace: candidate.namespace,
+        deployments: candidate.deployments,
+        buildNumber: buildNumber ?? null,
+        tag: candidate.tag,
+      }, { sessionId })
+      setDeployReload((n) => n + 1)
+    } catch (err) {
+      setDeployError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDeployConfirming(false)
+    }
+  }
+
+  const deploySection = deployFacts !== null && (deployFacts.needsConfig || (deployFacts.configured && deployFacts.targets.length > 0)) ? (
     <div className="jenkins_deploy" data-dsh-jenkins-panel-deploy="">
       <div className="jenkins_deployHead">
         <span className="jenkins_deployTitle">部署</span>
         {deployFacts.environment !== null && (
           <span className="jenkins_deployMeta">环境 {deployFacts.environment}</span>
+        )}
+        {deployFacts.mappingSource !== null && (
+          <span className="jenkins_deployMeta">
+            映射 {deployFacts.mappingSource === 'session-confirmed' ? '会话确认' : deployFacts.mappingSource === 'session-log' ? '日志自动识别' : '全局配置'}
+          </span>
         )}
         {deployFacts.build?.commit !== null && deployFacts.build?.commit !== undefined && (
           <span className="jenkins_deployMeta">本次构建 {deployFacts.build.commit}</span>
@@ -632,6 +664,31 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
           </div>
         </div>
       ))}
+      {deployFacts.needsConfig && (
+        <div className="jenkins_deployMeta" data-dsh-jenkins-panel-deploy-candidates="">
+          <span className="jenkins_originKey">需确认映射</span>
+          {deployFacts.candidates.map((candidate) => (
+            <div key={candidate.imageRepo} className="jenkins_deployRow">
+              <div className="jenkins_deployTop">
+                <span className="jenkins_deployName" title={candidate.imageRepo}>{candidate.imageRepo}</span>
+                <button
+                  type="button"
+                  className="jenkins_pillBtn"
+                  disabled={deployConfirming || sessionId === undefined}
+                  onClick={() => void confirmCandidate(candidate)}
+                >
+                  使用此映射
+                </button>
+              </div>
+              <div className="jenkins_deployMeta">
+                {candidate.tag !== null && <span>tag {candidate.tag}</span>}
+                {candidate.namespace !== null && <span>ns {candidate.namespace}</span>}
+                {candidate.deployments.length > 0 && <span>{candidate.deployments.length} 个服务</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       {deployFacts.siblings.length > 0 && (
         <div className="jenkins_deployMeta" data-dsh-jenkins-panel-deploy-siblings="">
           <span className="jenkins_originKey">同仓库其它服务</span>

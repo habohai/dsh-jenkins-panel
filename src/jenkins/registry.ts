@@ -33,6 +33,7 @@ import type { JenkinsClient } from './client.js'
 import { triggerUserOf } from './cause.js'
 import { redactParams } from './params.js'
 import type { BuildResult } from './types.js'
+import type { DeployHint } from './deploy/types.js'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -233,12 +234,27 @@ export interface TriggerWaitOptions {
   signal?: AbortSignal
 }
 
+function isDeployHint(value: unknown): value is DeployHint {
+  const candidate = value as Partial<DeployHint> | null
+  return (
+    candidate !== null &&
+    typeof candidate === 'object' &&
+    typeof candidate.sessionId === 'string' &&
+    typeof candidate.connection === 'string' &&
+    typeof candidate.jobName === 'string' &&
+    typeof candidate.imageRepo === 'string' &&
+    (candidate.confidence === 'log' || candidate.confidence === 'confirmed')
+  )
+}
+
 function isTerminalStatus(status: TriggerStatus): boolean {
   return status === 'ok' || status === 'fail' || status === 'aborted'
 }
 
 export class TriggerRegistry {
   private records: TriggerRecord[] = []
+  /** 会话侧部署映射（v3：从构建日志自动学习 / 人工确认；键为 sessionId） */
+  private deployHints: DeployHint[] = []
   private visible = true
   private dirty = false
   private pollTimer: ReturnType<typeof setInterval> | undefined
@@ -263,6 +279,44 @@ export class TriggerRegistry {
     return this.records
   }
 
+  /** 某会话的部署映射（自动识别 + 人工确认，同 (connection,jobName,appName) 取最新一条） */
+  deployHintsOf(sessionId: string): DeployHint[] {
+    const latest = new Map<string, DeployHint>()
+    for (const hint of this.deployHints) {
+      if (hint.sessionId !== sessionId) continue
+      const key = [hint.connection, hint.jobName, hint.appName ?? ''].join('\u0000')
+      const previous = latest.get(key)
+      if (previous === undefined || hint.learnedAt >= previous.learnedAt) latest.set(key, hint)
+    }
+    return [...latest.values()]
+  }
+
+  /** 写入/更新一条部署映射（同 key 覆盖；人工确认优先） */
+  async recordDeployHint(hint: DeployHint): Promise<void> {
+    const key = [hint.sessionId, hint.connection, hint.jobName, hint.appName ?? ''].join('\u0000')
+    this.deployHints = this.deployHints.filter((item) =>
+      [item.sessionId, item.connection, item.jobName, item.appName ?? ''].join('\u0000') !== key,
+    )
+    this.deployHints.push(hint)
+    await this.save()
+  }
+
+  /** 删除某会话的部署映射（可选按 key） */
+  async deleteDeployHints(sessionId: string, key?: { connection: string; jobName: string; appName: string | null }): Promise<number> {
+    const before = this.deployHints.length
+    this.deployHints = this.deployHints.filter((hint) => {
+      if (hint.sessionId !== sessionId) return true
+      if (key === undefined) return false
+      return !(
+        hint.connection === key.connection &&
+        hint.jobName === key.jobName &&
+        (hint.appName ?? null) === key.appName
+      )
+    })
+    if (before !== this.deployHints.length) await this.save()
+    return before - this.deployHints.length
+  }
+
   /** 从磁盘加载（损坏容错：备份 + 重建空表） */
   async load(): Promise<void> {
     let text: string
@@ -276,13 +330,15 @@ export class TriggerRegistry {
       throw err
     }
     try {
-      const parsed = JSON.parse(text) as { version?: number; records?: unknown }
+      const parsed = JSON.parse(text) as { version?: number; records?: unknown; deployHints?: unknown }
       this.records = Array.isArray(parsed.records) ? parsed.records.filter(isTriggerRecord) : []
+      this.deployHints = Array.isArray(parsed.deployHints) ? parsed.deployHints.filter(isDeployHint) : []
     } catch {
       const backup = `${this.options.file}.corrupt-${this.now().getTime()}`
       await rename(this.options.file, backup).catch(() => {})
       this.logger(`[dsh-jenkins-panel] 注册表文件损坏，已备份至 ${backup} 并重建空表`)
       this.records = []
+      this.deployHints = []
     }
   }
 
@@ -418,6 +474,11 @@ export class TriggerRegistry {
       kept.push(...group.filter((r) => !dropIds.has(r.id)))
     }
     this.records = kept
+
+    // 会话部署映射同样按 TTL 清理（避免会话越积越多）
+    const hintsBefore = this.deployHints.length
+    this.deployHints = this.deployHints.filter((hint) => at - hint.learnedAt <= ttlMs)
+    removed += hintsBefore - this.deployHints.length
     return removed
   }
 
@@ -713,7 +774,7 @@ export class TriggerRegistry {
 
   /** 落盘（快照 + 单写链串行化：原子写 = tmp 写入 + fsync + rename） */
   save(): Promise<void> {
-    const snapshot = JSON.stringify({ version: 1, records: this.records }, null, 2)
+    const snapshot = JSON.stringify({ version: 1, records: this.records, deployHints: this.deployHints }, null, 2)
     this.writeChain = this.writeChain
       .then(() => this.persist(snapshot))
       .catch((err) => {

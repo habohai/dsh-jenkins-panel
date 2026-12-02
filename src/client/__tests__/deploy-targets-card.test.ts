@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  connectionEnvironmentsOfRows,
   deploySetOp,
+  emptyConnEnvRow,
+  rowsOfConnectionEnvironments,
   deployTargetsOfRows,
   emptyDeployRow,
   emptyEnvRow,
@@ -116,6 +119,7 @@ describe('deploySetOp（插件页根 set 保留其它字段）', () => {
       { panel: { defaultWidth: 560 }, registry: { ttlDays: 30 } },
       {
         environments: [],
+        connectionEnvironments: { 'ai-dx': 'ai-dx-test' },
         targets: [],
         kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: '' },
       },
@@ -124,5 +128,14 @@ describe('deploySetOp（插件页根 set 保留其它字段）', () => {
     expect(op.value).toMatchObject({ panel: { defaultWidth: 560 }, registry: { ttlDays: 30 } })
     expect(op.value.environments).toEqual([])
     expect(op.value.deployTargets).toEqual([])
+  })
+})
+
+
+describe('连接 → 环境 映射行', () => {
+  it('往返保持，空值丢弃', () => {
+    const map = { 'ai-dx': 'ai-dx-test', 'dx-2': 'pre' }
+    expect(connectionEnvironmentsOfRows(rowsOfConnectionEnvironments(map))).toEqual(map)
+    expect(connectionEnvironmentsOfRows([emptyConnEnvRow()])).toEqual({})
   })
 })
