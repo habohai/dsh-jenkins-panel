@@ -37,6 +37,7 @@
       "connection": "ai-dx",
       "jobName": "ai-dx",
       "appNameParam": "app_name",
+      "kubeContext": "ai-dx",
       "matches": { "appName": "taichu-studio" },
       "targets": [{ "namespace": "infra", "deployment": "kubeflow-dashboard" }],
       "repoPath": "/Users/me/code/ai-platform/taichu-studio"
@@ -44,15 +45,20 @@
     {
       "connection": "ai-dx",
       "jobName": "ai-dx",
+      "kubeContext": "ai-dx",
       "matches": { "appName": "taichu-web-new" },
       "targets": [{ "namespace": "infra", "deployment": "taichu-web-new" }]
     }
   ],
-  "kubectl": { "binary": "kubectl", "kubeconfig": "", "timeoutMs": 8000 }
+  "kubectl": { "binary": "kubectl", "kubeconfig": "", "timeoutMs": 8000, "context": "" }
 }
 ```
 
-- 只读白名单：`get deploy` / `get pods` / `rollout status`；namespace/Deployment 走 DNS-1123 校验，
+- **集群必须显式**：每条映射写 `kubeContext`（kube context 名），查询强制带 `--context`，不依赖宿主
+  `current-context`；显式 context 不存在时只告警、**不查询也不回退**（避免读到别的集群的事实）。
+  目标未配、但配了 `kubectl.context` 时用该默认值；两者都没有则按宿主机当前 context 查询并给 warning。
+- 面板「设置 → Jenkins 连接 → 部署目标」可直接增删映射、配置 kubectl 与默认 context（插件页写 profile patch）。
+- 只读白名单：`get deploy` / `get pods` / `rollout status` / `config get-contexts`；namespace/Deployment 走 DNS-1123 校验，
   参数数组直传 `execFile`，不拼 shell；
 - 超时不抛错：返回部分结果 + `warnings`（如 VPN / kubeconfig / 权限问题）；
 - `isCurrent` 判定：镜像 commit 与构建 commit 直接相等为强证据；ai-dx 这类「流水线仓库」构建

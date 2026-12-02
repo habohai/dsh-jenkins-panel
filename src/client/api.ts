@@ -479,6 +479,36 @@ export interface DeployFacts {
   warnings: string[]
 }
 
+/** 一条「构建 → 部署目标」映射（与服务端 DeployTargetConfig 同形） */
+export interface DeployTargetConfig {
+  connection?: string
+  jobName: string
+  appNameParam?: string
+  matches?: { appName?: string }
+  kubeContext?: string
+  targets: Array<{ namespace: string; deployment: string; container?: string }>
+  repoPath?: string
+}
+
+/** 部署相关配置（deploy.get / deploy.update 形状） */
+export interface DeployConfigPayload {
+  targets: DeployTargetConfig[]
+  kubectl: { binary: string; kubeconfig: string; timeoutMs: number; context: string }
+}
+
+/** deploy.get：部署目标与 kubectl 配置 */
+export function fetchDeployConfig(opts: ApiCallOptions = {}): Promise<DeployConfigPayload> {
+  return callApi<DeployConfigPayload>('deploy.get', {}, opts)
+}
+
+/** deploy.update：写入 profile patch（host 经 ConfigEditor；无编辑器时报错提示手改 YAML） */
+export function updateDeployConfig(
+  config: DeployConfigPayload,
+  opts: ApiCallOptions = {},
+): Promise<{ ok: boolean; message: string }> {
+  return callApi<{ ok: boolean; message: string }>('deploy.update', config as unknown as Record<string, unknown>, opts)
+}
+
 /** deploy.facts：一次构建的部署事实（只读；未配置 deployTargets 时 configured=false） */
 export function fetchDeployFacts(
   connection: string,

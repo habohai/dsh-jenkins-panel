@@ -1398,6 +1398,39 @@ body[data-ds-dark-theme] {
   user-select: text;
 }
 
+.jenkins_deployCfg {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsh-border);
+  border-radius: var(--dsh-radius-m);
+  background: var(--dsh-bg-elev);
+}
+
+.jenkins_deployCfgRow {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px dashed var(--dsh-border-strong);
+  border-radius: 7px;
+}
+
+.jenkins_deployCfgTitle {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dsh-text-2);
+  margin-bottom: 4px;
+}
+
+.jenkins_textInput {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 3px 6px;
+  border: 1px solid var(--dsh-border);
+  border-radius: 5px;
+  background: var(--dsh-bg);
+  color: var(--dsh-text);
+  font-size: 11px;
+}
+
 .jenkins_deploy {
   margin-top: 8px;
   padding: 8px 10px;

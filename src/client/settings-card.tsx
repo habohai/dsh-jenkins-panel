@@ -29,6 +29,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { SlotMap } from '@deepseek-ai/dsh-client-ui-slots'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ConfigPageFormLike } from './types/dsh-0.2.0.js'
+import { DeployTargetsSection } from './deploy-targets-card.js'
 
 import {
   credentialRefOf,
@@ -808,6 +809,8 @@ export function SettingsCard({ api, configForm }: SettingsCardProps) {
           </div>
         )
       })}
+
+      <DeployTargetsSection configForm={configForm} writable={writable} />
 
       {loadError && <div className="jenkins_tnodeError">{loadError}</div>}
       <div className="jenkins_note">删除连接会一并清理插件保存的凭据；来自环境变量/.env 的 Token 不在插件可写层，需自行清理。Token 永不回显明文。</div>

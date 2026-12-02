@@ -48,6 +48,7 @@ const kubectl: KubectlRunner = {
   getDeploy: vi.fn(async () => ({ ok: true, stdout: '{}' }) as const),
   getPods: vi.fn(async () => ({ ok: true, stdout: '{}' }) as const),
   rolloutStatus: vi.fn(async () => ({ ok: true, stdout: '' }) as const),
+  ensureContext: vi.fn(async () => ({ ok: true, stdout: 'ai-dx' }) as const),
 }
 
 const git = { isAncestor: vi.fn(async () => ({ isAncestor: true })) }

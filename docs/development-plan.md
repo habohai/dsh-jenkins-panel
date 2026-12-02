@@ -12,6 +12,8 @@
 - rollout 结论从 Deployment status 推导（一次 `get deploy`，天然有界），不调 `rollout status` 等完成。
 - `isCurrent` 强证据 = commit 直接相等；ai-dx 的流水线仓库构建用镜像 tag 的「分支 + 时间窗口」判定，
   证据记在 `isCurrentEvidence`，避免把流水线仓库 commit 误当成应用 commit。
+- 集群维度：每映射显式 `kubeContext`，强制 `--context`，context 不存在 → 只告警不查询（防止按宿主机
+  current-context 读到别的集群的事实）；面板设置卡片可编辑映射与 kubectl 配置。
 - 明确不做：集群写操作、自动重试/部署、业务功能验收、分支流向策略。
 
 ## 当前状态
@@ -37,7 +39,7 @@
 
 ```text
 lint / typecheck / test / build 通过
-565 tests
+579 tests
 ```
 
 ## P0 / P1（已完成）

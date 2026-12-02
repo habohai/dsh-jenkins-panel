@@ -186,6 +186,35 @@ describe('triggered.*（总览，跨连接混合）', () => {
     expect(value.warnings.join('\n')).toContain('deployTargets')
   })
 
+  it('deploy.get：未接线时返回空配置；接线后回显配置', async () => {
+    const empty = await invoke(createBed().route, 'POST', '/jenkins/api/deploy.get', {})
+    expect((empty.payload as { value: { targets: unknown[] } }).value.targets).toEqual([])
+
+    const kubectl = { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: 'ai-dx' }
+    const { route } = createBed({
+      deploy: {
+        facts: vi.fn(),
+        getConfig: () => ({ targets: [{ jobName: 'ai-dx' }], kubectl }),
+      },
+    })
+    const res = await invoke(route, 'POST', '/jenkins/api/deploy.get', {})
+    expect((res.payload as { value: { kubectl: { context: string } } }).value.kubectl.context).toBe('ai-dx')
+  })
+
+  it('deploy.update：不可写时报错；可写时透传 targets/kubectl', async () => {
+    const blocked = await invoke(createBed().route, 'POST', '/jenkins/api/deploy.update', { targets: [] })
+    expect(blocked.payload).toMatchObject({ ok: false, error: expect.stringContaining('不可写部署配置') })
+
+    const updateConfig = vi.fn(async () => {})
+    const { route } = createBed({ deploy: { facts: vi.fn(), updateConfig } })
+    const res = await invoke(route, 'POST', '/jenkins/api/deploy.update', {
+      targets: [{ jobName: 'ai-dx' }],
+      kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: 'ai-dx' },
+    })
+    expect(res.payload).toMatchObject({ ok: true })
+    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ targets: [{ jobName: 'ai-dx' }] }))
+  })
+
   it('deploy.facts：接线后把 jobName/buildNumber 交给 facts（不自行推导目标）', async () => {
     const facts = vi.fn(async (input: { connection?: string; jobName: string; buildNumber?: number }) => ({
       configured: true,

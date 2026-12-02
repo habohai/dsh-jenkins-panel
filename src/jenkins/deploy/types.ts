@@ -30,6 +30,11 @@ export interface DeployTargetConfig {
   appNameParam?: string
   /** 参数匹配条件；缺省表示匹配该任务的任意构建 */
   matches?: { appName?: string }
+  /**
+   * 该组目标所在的 kube context（集群）。强烈建议显式配置：
+   * 缺省时按宿主机 current-context 查询，可能与预期集群不符（工具会给 warning）。
+   */
+  kubeContext?: string
   /** 该构建实际部署到的目标（可多个） */
   targets: DeployTargetRef[]
   /** ancestry 判定使用的本地仓库路径（只读） */
@@ -41,6 +46,8 @@ export interface KubectlConfig {
   binary: string
   kubeconfig: string
   timeoutMs: number
+  /** 默认 kube context（目标未配 kubeContext 时使用；空 = 宿主机 current-context） */
+  context: string
 }
 
 /** rollout 结论（面板 badge 的四档） */
@@ -49,6 +56,8 @@ export type RolloutState = 'complete' | 'progressing' | 'failed' | 'unknown'
 /** 单个目标的部署事实 */
 export interface DeployTargetFacts {
   connection: string
+  /** 实际查询用的 kube context（集群；缺省为宿主机当前 context 名，未知为 null） */
+  cluster: string | null
   namespace: string
   deployment: string
   container?: string
