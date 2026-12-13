@@ -421,7 +421,7 @@ export async function collectDeployFacts(deps: DeployFactsDeps, input: DeployFac
   const { targets: hit, siblings: rest } = splitByBuildTag(images, buildTag, exclude)
   const factsTargets: DeployTargetFacts[] = []
   for (const image of hit.slice(0, MAX_TARGETS)) {
-    factsTargets.push(await factsOfDiscovered(deps, env.name, contextName, kubeTarget, image, { rollout: true }, warnings))
+    factsTargets.push(await factsOfDiscovered(deps, connection, env.name, contextName, kubeTarget, image, { rollout: true }, warnings))
   }
   if (hit.length > MAX_TARGETS) warnings.push(`目标超过 ${MAX_TARGETS} 个，已截断（其余请单独查询）`)
   const siblings: DeploySiblingFacts[] = rest.map((image) => ({
@@ -524,6 +524,7 @@ async function discoverImages(
 /** 自动发现出的目标：tag 即本次构建（证据 'tag'），再补 rollout / Pod 汇总 */
 async function factsOfDiscovered(
   deps: DeployFactsDeps,
+  connection: string,
   environmentName: string,
   contextName: string,
   kubeTarget: { context: string; kubeconfig?: string },
@@ -532,7 +533,7 @@ async function factsOfDiscovered(
   warnings: string[],
 ): Promise<DeployTargetFacts> {
   const base: DeployTargetFacts = {
-    connection: '',
+    connection,
     environment: environmentName,
     cluster: contextName,
     namespace: image.namespace,

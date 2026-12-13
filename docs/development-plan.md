@@ -3,6 +3,14 @@
 > 基线：`0.2.0-rc.1`，当前 `main` 已包含右侧栏面板、触发记录、失败分析与构建完成通知。
 > 本文记录“已实现 / 待实现 / 明确不做”，避免重复讨论和误实现。
 
+## dsh 0.3.0-rc.1 适配
+
+- 运行版本 0.3.0-rc.1；插件 `engines.dsh` 声明 `^0.3.0-rc.1`（此前无 engines，依赖 peer `^0.2.0-rc.2`，被 0.3 拒绝加载）。
+- peer 依赖同步到 0.3 系列；本地 devDependencies 安装 0.3 类型用于 typecheck。
+- 对照 upgrade-guide（v0.2.0-rc.2 → v0.3.0-alpha.1）：WebServer 路由默认 `auth: required`（本插件面板路由本就要求登录，无需匿名声明）；工具注册 `ctx.tools.register` 仍可用；客户端模块元信息为可选，旧式自注入 `<style>` 仍被支持。
+- profile 配置行 id 修正为 bundle 行 id `@developerdh/dsh-jenkins-panel`（此前写成 `jenkins-panel`，配置从未生效）。
+- 验证：插件重载成功、27 个工具可见；`jenkins_deploy_facts` 对 #5927 真实验证（日志学习 + 发现 + kubectl）。
+
 ## 部署事实（v1，可选能力）
 
 - 需求：`docs/requirements/20261202-deploy-facts.md`（用户提出：主 agent 为回答「这次构建换了哪个镜像、生效没有、现在跑的是谁的代码」，要 4–8 次 kubectl 试错）。
