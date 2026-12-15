@@ -1062,8 +1062,8 @@ body[data-ds-dark-theme] {
 /* 日志子视图工具条：按钮组居右（用户 V10 反馈），且位于日志框**下方**（上方留距） */
 .jenkins_logView > .jenkins_toolbar {
   justify-content: flex-end;
-  margin-top: 10px;
-  margin-bottom: 0;
+  margin-top: 0;
+  margin-bottom: 8px;
 }
 
 .jenkins_log {

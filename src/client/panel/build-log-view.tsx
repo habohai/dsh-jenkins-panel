@@ -265,15 +265,7 @@ export function BuildLogView({ connection, jobName, buildNumber, queued, session
           </>
         )}
       </div>
-      <pre className="jenkins_log" ref={logRef}>
-        {lines.map((line, i) => (
-          <div key={i} className={isErrorLine(line) ? 'jenkins_logLine jenkins_logErr' : 'jenkins_logLine'}>
-            <span className="jenkins_logLn">{lineBase + i + 1}</span>
-            {line || ' '}
-          </div>
-        ))}
-      </pre>
-      {/* 操作按钮移到日志框下方（用户 V10 反馈），仍居右展示 */}
+      {/* 操作按钮放日志框上方：日志很长时不用滚到底才能点刷新/分段 */}
       <div className="jenkins_toolbar">
         <button
           type="button"
@@ -310,6 +302,14 @@ export function BuildLogView({ connection, jobName, buildNumber, queued, session
           自动跟随：{followOn ? '开' : '关'}
         </button>
       </div>
+      <pre className="jenkins_log" ref={logRef}>
+        {lines.map((line, i) => (
+          <div key={i} className={isErrorLine(line) ? 'jenkins_logLine jenkins_logErr' : 'jenkins_logLine'}>
+            <span className="jenkins_logLn">{lineBase + i + 1}</span>
+            {line || ' '}
+          </div>
+        ))}
+      </pre>
     </div>
   )
 }
