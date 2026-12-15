@@ -81,7 +81,7 @@ export interface BuildDetailViewProps {
 }
 
 export type BuildOp = 'retry' | 'cancel' | 'forceCancel' | 'delete'
-export type BuildSubTab = 'log' | 'artifacts' | 'workspace'
+export type BuildSubTab = 'log' | 'artifacts' | 'deploy' | 'workspace'
 
 /** 构建中状态轮询间隔（用户 V7：状态需自动变化） */
 const STATUS_POLL_MS = 5000
@@ -563,6 +563,7 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
   const tabs: Array<{ key: BuildSubTab; label: string }> = [
     { key: 'log', label: '日志' },
     { key: 'artifacts', label: '产物' },
+    ...(deployFacts !== null ? [{ key: 'deploy' as const, label: '部署' }] : []),
     { key: 'workspace', label: '工作空间' },
   ]
 
@@ -621,7 +622,7 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
     }
   }
 
-  const deploySection = deployFacts !== null && (deployFacts.needsConfig || (deployFacts.configured && deployFacts.targets.length > 0)) ? (
+  const deploySection = deployFacts !== null && (deployFacts.needsConfig || (deployFacts.configured && deployFacts.targets.length > 0) || deployFacts.warnings.length > 0) ? (
     <div className="jenkins_deploy" data-dsh-jenkins-panel-deploy="">
       <div className="jenkins_deployHead">
         <span className="jenkins_deployTitle">部署</span>
@@ -855,13 +856,6 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
             ))}
           </div>
         )}
-        {deploySection}
-        {deployError !== null && (
-          <div className="jenkins_deploy" data-dsh-jenkins-panel-deploy-error="">
-            <div className="jenkins_deployTitle">部署</div>
-            <div className="jenkins_tnodeError">{deployError}</div>
-          </div>
-        )}
         {/* 记录失效的说明只在子视图错误位展示（用户要求：参数区不再重复一条） */}
         {loadError && !gone && <div className="jenkins_tnodeError">{loadError}</div>}
         {opMessage && <div className="jenkins_opMessage">{opMessage}</div>}
@@ -929,6 +923,24 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
           sessionId={sessionId}
           errorNotice={goneNoticeNode}
         />,
+      )}
+      {pane(
+        'deploy',
+        <div data-dsh-jenkins-panel-deploy-pane="">
+          {deploySection}
+          {deployError !== null && (
+            <div className="jenkins_deploy" data-dsh-jenkins-panel-deploy-error="">
+              <div className="jenkins_deployTitle">部署</div>
+              <div className="jenkins_tnodeError">{deployError}</div>
+            </div>
+          )}
+          {deploySection === null && deployError === null && (
+            <div className="jenkins_empty">暂无部署信息</div>
+          )}
+          {deployFacts !== null && deployFacts.configured === false && deployFacts.warnings.length === 0 && (
+            <div className="jenkins_empty">未配置部署环境，暂无部署信息</div>
+          )}
+        </div>,
       )}
       {pane(
         'workspace',

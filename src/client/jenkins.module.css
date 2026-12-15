@@ -238,20 +238,22 @@ body[data-ds-dark-theme] {
   background-clip: padding-box;
 }
 
-/* 构建详情容器：垂直 flex 撑满 body，使日志框可下探到页面底部 */
+/*
+ * 构建详情容器：内容按自然高度排布，由 .jenkins_body 承担整页滚动。
+ * 注意：不能设 height:100%——上面的头部/部署/阶段卡片变多后会把日志区挤成 0 高，
+ * 日志框既看不见也滚不动（0.3 面板里实测的症状）。
+ */
 [data-dsh-jenkins-panel-build-detail] {
   display: flex;
   flex-direction: column;
-  height: 100%;
   min-height: 0;
   box-sizing: border-box;
 }
 
-/* 日志子视图：flex 撑满剩余高度，内部日志框 flex:1 填到底 */
+/* 日志子视图：高度由日志框自己固定，页面整体滚动不压缩它 */
 .jenkins_logView {
   display: flex;
   flex-direction: column;
-  flex: 1;
   min-height: 0;
 }
 
@@ -1075,8 +1077,10 @@ body[data-ds-dark-theme] {
   white-space: pre-wrap;
   word-break: break-all;
   color: var(--dsh-log-text);
-  flex: 1;              /* 日志框下探填满剩余高度（用户要求：直到页面底部） */
-  min-height: 0;
+  height: 55vh;         /* 固定可用高度：页面可滚动，日志框内部再独立滚动 */
+  min-height: 320px;
+  max-height: 60vh;
+  flex: none;
   overflow: auto;
   margin: 0;
   scrollbar-width: thin;
