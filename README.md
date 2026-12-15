@@ -10,9 +10,10 @@
 
 ## 功能
 
-- **部署事实（可选，默认关闭）**：配置 `deployTargets` 后新增 `jenkins_deploy_facts` 工具与构建详情「部署」区块——一次调用回答「这次构建部署到哪些 Deployment、当前镜像 tag/commit、rollout 是否生效、Pod 是否稳定、现在线上是不是我的代码」，并可选做 `git merge-base --is-ancestor` 的 ancestry 判定。只读（`kubectl get deploy/get pods`），不部署/不重启/不回滚。
+- **部署事实（可选，默认关闭）**：配置部署环境后新增 `jenkins_deploy_facts` 工具——一次调用回答「这次构建部署到哪些 Deployment、当前镜像 tag/commit、rollout 是否生效、Pod 是否稳定、现在线上是不是我的代码」，并可选做 `git merge-base --is-ancestor` 的 ancestry 判定。全局只配「环境（kubeContext/namespaces）」和「Jenkins 连接 → 环境」，服务清单由每个会话的成功构建日志自动学习，不用手写 Deployment。只读（`kubectl get deploy/get pods`），不部署/不重启/不回滚。
 - **AI 工具（host 半）**：26 个 `jenkins_*` 工具对模型可见；配置了部署环境后额外注册 `jenkins_deploy_facts`（共 27 个）——构建触发/状态/日志/历史/产物、任务搜索与智能解析（多候选停下询问）、队列/工作空间/连接测试等；触发成功自动写入触发记录注册表（持久化，跨重启保留）。
-- **右侧栏面板（client 半）**：接入 dsh 官方右侧栏，含总览（默认当前会话及其直接 subagent 的构建记录；可切换全部会话；状态过滤实时刷新）、任务（多连接切换 + 多层级折叠树 + 搜索）、构建详情（日志 tail/分段/自动跟随、产物下载、工作空间清理、取消 / 强制终止）。
+- **右侧栏面板（client 半）**：接入 dsh 官方右侧栏，含总览（默认当前会话及其直接 subagent 的构建记录；可切换全部会话；状态过滤实时刷新）、任务（多连接切换 + 多层级折叠树 + 搜索）、构建详情（日志 tail/分段/自动跟随/复制，操作按钮在日志框上方；产物页同时展示本次构建的部署镜像与 Jenkins 归档产物；工作空间路径/清理；取消 / 强制终止）。
+- **工作空间路径**：Pipeline 跑在 Kubernetes 临时 Pod 上时控制器 `/ws` 不可达，插件会回退解析最近构建日志里的 `Running on <pod> in <path>` / `WORKSPACE=`，并展示运行节点；这类流水线的工作空间清理可能无效。
 - **失败自动分析**：对话触发的构建失败（FAILURE）后，自动向触发会话回推一条分析任务书，由会话内 AI 只读排查日志并输出结构化失败总结（结论 / 关键报错 / 可能原因 / 修复建议）。可在配置中关闭。
 - **构建完成主动通知**：插件触发的构建成功后默认主动回推触发会话一条短通知（任务、应用、版本、耗时、链接），模型可直接结束 turn，无需 sleep/轮询；`notify=false` 可对单次触发关闭。失败默认仍走自动分析，避免重复唤醒。
 - **外部构建补录**：插件会扫描已经用过的 Job，把 Jenkins UI 直接触发的新构建以「外部」记录补入总览；已有记录/queueId 跳过；构建开始 15 秒后补录（在途显示为构建中），避免与 delegate/trigger 竞态。不通知、不自动分析。
@@ -21,7 +22,8 @@
 - **触发元信息**：`jenkins_build_trigger` / `jenkins_build_retry` 立即返回 `triggerId`、`queueId`、`queueUrl`、`jobName`、`status` 和脱敏后的参数，模型不再为了拿构建链接而轮询。
 - **连接与凭据**：多 Jenkins 连接管理走 dsh 官方设置页分区；每连接 Token 存 dsh 凭据服务（credential-ref），明文不落配置。
 - **通知配置**：插件页可开关总通知、成功/失败/取消/开始，配置开始阈值与 debounce；离线通知按指数退避重试。
-- **插件页配置（dsh 0.2.0+）**：在 dsh 插件管理页可直接查看并配置本插件（`plugins.bundle.config` / `plugins.row.config` 槽位）——连接管理、默认连接、失败自动分析开关，与设置页卡片同源同款；配置持久化到 profile patch（经宿主 ConfigEditor 校验/持久化）。
+- **插件页配置**：在 dsh 插件管理页可直接查看并配置本插件（`plugins.bundle.config` / `plugins.row.config` 槽位）——连接管理、默认连接、失败自动分析开关，与设置页卡片同源同款；配置持久化到 profile patch（经宿主 ConfigEditor 校验/持久化）。
+- **dsh 0.3**：插件用 `engines.dsh: ^0.3.0-rc.1` 声明兼容范围，peerDependencies 同步 0.3 系列；构建产物与 0.3 的客户端模块系统兼容。
 
 ## 部署事实（可选，v3）
 
@@ -65,7 +67,7 @@ deployment.apps/kubeflow-dashboard configured        ← 服务清单直接来�
 但 tag 更旧的服务（回答「谁没跟上 / 现在跑的是谁的代码」）。
 
 面板「设置 → Jenkins 连接 → 部署环境」只编辑环境 / 连接映射 / kubectl；候选确认在构建详情的
-「部署」区块里完成。当前运行环境若没有 `configEditor` 服务，保存会退回写成
+「产物」页里完成（部署信息与 Jenkins 归档产物同页）。当前运行环境若没有 `configEditor` 服务，保存会退回写成
 `<DSH_HOME>/dsh-jenkins-panel/deploy.json` 并即时生效（下次启动自动加载）。
 
 构建已被 Jenkins 清理（Discard old builds）时，`jenkins_deploy_facts` 返回 `configured=false` +
@@ -89,6 +91,8 @@ npm install github:developerdh/dsh-jenkins-panel
 每次版本发布（`v*` tag）会由 CI 自动构建并挂到 [Releases](https://github.com/developerdh/dsh-jenkins-panel/releases)，可下载 `dsh-jenkins-panel-<版本>.tgz` 后 `npm install <tgz 路径>` 安装。
 
 安装后在 dsh 设置页「Jenkins 连接」分区配置连接（URL/用户名/超时）与每连接 Token，重载页面即可在右侧栏页签中打开面板。
+
+> 手写 profile patch 时，本插件的行 id 是 `@developerdh/dsh-jenkins-panel`（bundle patch 里 insert 的行 id），不要写成 `jenkins-panel`，否则配置不会生效。
 
 ## 配置速览
 
@@ -114,7 +118,8 @@ npm install github:developerdh/dsh-jenkins-panel
 | `connectionEnvironments` | `{}` | Jenkins 连接 → 部署环境 |
 | `deployTargets` | `[]` | 旧版全局映射（兼容，最低优先级） |
 | `kubectl.binary` | `kubectl` | kubectl 可执行文件路径 |
-| `kubectl.kubeconfig` | `""` | 可选 kubeconfig 路径（空 = 宿主机默认 context） |
+| `kubectl.kubeconfig` | `""` | 可选 kubeconfig 路径（空 = 宿主机默认 ~/.kube/config） |
+| `kubectl.context` | `""` | 可选默认 context（环境里 `kubeContext` 优先） |
 | `kubectl.timeoutMs` | `8000` | 单次 kubectl 超时 |
 
 ## 触发与通知行为
@@ -202,7 +207,7 @@ pnpm lint       # eslint
 pnpm typecheck  # tsc 双 tsconfig
 ```
 
-挂载调试：`cordis.patch.yml` 向 profile 组合插入本插件（`dsh web --patch ./cordis.patch.yml`）。
+挂载调试：`cordis.patch.yml` 向 profile 组合插入本插件（`dsh web --patch ./cordis.patch.yml`）；profile 里配置本插件时行 id 用 `@developerdh/dsh-jenkins-panel`。
 
 ## 开发计划与已知边界
 

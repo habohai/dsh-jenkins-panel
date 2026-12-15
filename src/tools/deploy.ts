@@ -24,7 +24,7 @@ export function defineDeployTools(deps: DeployToolsDeps): ToolDefinition[] {
     defineTool({
       name: 'jenkins_deploy_facts',
       description:
-        '读取一次构建的部署事实（只读）：部署到哪些 namespace/Deployment、当前镜像 tag 与 commit、rollout 是否完成、Pod 是否稳定、当前线上镜像是否就是本次构建的 commit；可选 ancestry 判定「这个 commit 是不是某分支的祖先」。不部署、不重启、不回滚。未配置 deployTargets 时返回未配置说明。',
+        '读取一次构建的部署事实（只读）：部署到哪些 namespace/Deployment、当前镜像 tag 与 commit、rollout 是否完成、Pod 是否稳定、当前线上镜像是否就是本次构建的 commit；可选 ancestry 判定「这个 commit 是不是某分支的祖先」。不部署、不重启、不回滚。未配置部署环境时返回未配置说明。',
       parameters: {
         connection: { type: 'string', description: '连接名（缺省走默认连接）' },
         jobName: { type: 'string', description: '任务名或路径（支持与其它工具一致的模糊解析；有 triggerId 时可省略）' },
