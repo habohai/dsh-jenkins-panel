@@ -1059,11 +1059,25 @@ body[data-ds-dark-theme] {
   flex-wrap: wrap;
 }
 
-/* 日志子视图工具条：按钮组居右（用户 V10 反馈），且位于日志框**下方**（上方留距） */
-.jenkins_logView > .jenkins_toolbar {
-  justify-content: flex-end;
-  margin-top: 0;
+/* 日志头部：提示在左、按钮在右，同一行；宽度不够时按钮自动换到下一行 */
+.jenkins_logHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
   margin-bottom: 8px;
+}
+
+.jenkins_logHead > .jenkins_logNote {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin-top: 0;
+}
+
+.jenkins_logHead > .jenkins_logActions {
+  margin: 0;
+  flex: 0 0 auto;
+  justify-content: flex-end;
 }
 
 .jenkins_log {
