@@ -81,7 +81,7 @@ export interface BuildDetailViewProps {
 }
 
 export type BuildOp = 'retry' | 'cancel' | 'forceCancel' | 'delete'
-export type BuildSubTab = 'log' | 'artifacts' | 'deploy' | 'workspace'
+export type BuildSubTab = 'log' | 'artifacts' | 'workspace'
 
 /** 构建中状态轮询间隔（用户 V7：状态需自动变化） */
 const STATUS_POLL_MS = 5000
@@ -563,7 +563,6 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
   const tabs: Array<{ key: BuildSubTab; label: string }> = [
     { key: 'log', label: '日志' },
     { key: 'artifacts', label: '产物' },
-    { key: 'deploy' as const, label: '部署' },
     { key: 'workspace', label: '工作空间' },
   ]
 
@@ -915,18 +914,9 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
       )}
       {pane(
         'artifacts',
-        <ArtifactsView
-          connection={connection}
-          jobName={jobName}
-          buildNumber={buildNumber}
-          queued={queued}
-          sessionId={sessionId}
-          errorNotice={goneNoticeNode}
-        />,
-      )}
-      {pane(
-        'deploy',
-        <div data-dsh-jenkins-panel-deploy-pane="">
+        <div data-dsh-jenkins-panel-artifacts-pane="">
+          {/* 产物 = 本次构建的镜像/部署 + Jenkins 归档文件：部署类流水线不归档文件，
+              只推镜像，所以部署区放在产物页而不是单独一页（用户反馈：部署有、产物空） */}
           {deploySection}
           {deployError !== null && (
             <div className="jenkins_deploy" data-dsh-jenkins-panel-deploy-error="">
@@ -934,14 +924,17 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
               <div className="jenkins_tnodeError">{deployError}</div>
             </div>
           )}
-          {deploySection === null && deployError === null && (
-            <div className="jenkins_empty jenkins_loading">
-              {deployFacts === null ? '加载部署信息…' : '暂无部署信息'}
-            </div>
+          {deployFacts === null && deployError === null && (
+            <div className="jenkins_empty jenkins_loading">加载部署信息…</div>
           )}
-          {deployFacts !== null && deployFacts.configured === false && deployFacts.warnings.length === 0 && (
-            <div className="jenkins_empty">未配置部署环境，暂无部署信息</div>
-          )}
+          <ArtifactsView
+            connection={connection}
+            jobName={jobName}
+            buildNumber={buildNumber}
+            queued={queued}
+            sessionId={sessionId}
+            errorNotice={goneNoticeNode}
+          />
         </div>,
       )}
       {pane(
