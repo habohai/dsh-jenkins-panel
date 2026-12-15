@@ -563,7 +563,7 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
   const tabs: Array<{ key: BuildSubTab; label: string }> = [
     { key: 'log', label: '日志' },
     { key: 'artifacts', label: '产物' },
-    ...(deployFacts !== null ? [{ key: 'deploy' as const, label: '部署' }] : []),
+    { key: 'deploy' as const, label: '部署' },
     { key: 'workspace', label: '工作空间' },
   ]
 
@@ -935,7 +935,9 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
             </div>
           )}
           {deploySection === null && deployError === null && (
-            <div className="jenkins_empty">暂无部署信息</div>
+            <div className="jenkins_empty jenkins_loading">
+              {deployFacts === null ? '加载部署信息…' : '暂无部署信息'}
+            </div>
           )}
           {deployFacts !== null && deployFacts.configured === false && deployFacts.warnings.length === 0 && (
             <div className="jenkins_empty">未配置部署环境，暂无部署信息</div>

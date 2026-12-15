@@ -410,7 +410,24 @@ export async function collectDeployFacts(deps: DeployFactsDeps, input: DeployFac
     environment: env.name,
     imageRepo,
   }
-  const images = await discoverImages(deps, targetConfig, env, kubeTarget, warnings)
+  // 快路径：会话已学到 Deployment 清单且列表缓存未命中时，直接按名字并行取；
+  // 同时后台预热 namespace 列表缓存，下一次刷新即可恢复完整发现（含 siblings）。
+  let images: DeploymentImage[]
+  const hintNames = sessionHint?.deployments ?? []
+  const hintNamespace = sessionHint?.namespace ?? null
+  if (
+    imageRepo !== null &&
+    hintNames.length > 0 &&
+    hintNamespace !== null &&
+    env.namespaces.includes(hintNamespace) &&
+    deps.kubectl.cachedDeploys?.(hintNamespace, kubeTarget) === undefined
+  ) {
+    images = await directImages(deps, hintNamespace, hintNames, imageRepo, kubeTarget)
+    // 不 await：仅预热缓存，不阻塞本次返回
+    void deps.kubectl.listDeploys(hintNamespace, kubeTarget)
+  } else {
+    images = await discoverImages(deps, targetConfig, env, kubeTarget, warnings)
+  }
   const buildTag = pickBuildTag(images, { branch, window, earlyMs: TAG_EARLY_TOLERANCE_MS, lateMs: TAG_LATE_TOLERANCE_MS })
   if (buildTag === null && images.length > 0) {
     const tags = [...new Set(images.map((image) => image.tag).filter((tag) => tag !== ''))].slice(0, 8)
@@ -419,10 +436,12 @@ export async function collectDeployFacts(deps: DeployFactsDeps, input: DeployFac
     )
   }
   const { targets: hit, siblings: rest } = splitByBuildTag(images, buildTag, exclude)
-  const factsTargets: DeployTargetFacts[] = []
-  for (const image of hit.slice(0, MAX_TARGETS)) {
-    factsTargets.push(await factsOfDiscovered(deps, connection, env.name, contextName, kubeTarget, image, { rollout: true }, warnings))
-  }
+  // 每个目标的 rollout/Pod 查询并行（kubectl 是独立子进程，串行会累加延迟）
+  const factsTargets = await Promise.all(
+    hit.slice(0, MAX_TARGETS).map((image) =>
+      factsOfDiscovered(deps, connection, env.name, contextName, kubeTarget, image, { rollout: true }, warnings),
+    ),
+  )
   if (hit.length > MAX_TARGETS) warnings.push(`目标超过 ${MAX_TARGETS} 个，已截断（其余请单独查询）`)
   const siblings: DeploySiblingFacts[] = rest.map((image) => ({
     namespace: image.namespace,
@@ -495,30 +514,49 @@ async function discoverImages(
     warnings.push(`环境 ${env.name} 没有配置 namespaces：拒绝全集群扫描`)
     return []
   }
-  const images: DeploymentImage[] = []
-  for (const namespace of env.namespaces) {
+  const repo = config.imageRepo ?? ''
+  if (repo === '') {
+    warnings.push('镜像仓库为空：无法发现服务')
+    return []
+  }
+  // 多 namespace 并行查询（Rancher context 单次 discovery 很慢，串行会翻倍）
+  const chunks = await Promise.all(env.namespaces.map(async (namespace) => {
     const listed = await deps.kubectl.listDeploys(namespace, kubeTarget)
     if (!listed.ok) {
       warnings.push(`环境 ${env.name} 列 Deployment（${namespace}）失败：${listed.message}`)
-      continue
+      return [] as DeploymentImage[]
     }
     const parsed = parseKubectlJson<KubeDeploymentList>(listed.stdout)
     if (parsed === undefined) {
       warnings.push(`环境 ${env.name}（${namespace}）的 Deployment 列表不是合法 JSON`)
-      continue
-    }
-    const repo = config.imageRepo ?? ''
-    if (repo === '') {
-      warnings.push('镜像仓库为空：无法发现服务')
-      continue
+      return [] as DeploymentImage[]
     }
     const found = deploymentImagesOf(namespace, parsed).filter((image) => isSameRepo(image.image, repo))
     if (found.length === 0) {
       warnings.push(`环境 ${env.name}（${namespace}）没有镜像仓库为 ${repo} 的 Deployment`)
     }
-    images.push(...found)
-  }
-  return images
+    return found
+  }))
+  return chunks.flat()
+}
+
+/** 快路径：按会话日志学到的 Deployment 名直接并行取（不列整个 namespace） */
+async function directImages(
+  deps: DeployFactsDeps,
+  namespace: string,
+  names: readonly string[],
+  repo: string,
+  kubeTarget: { context: string; kubeconfig?: string },
+): Promise<DeploymentImage[]> {
+  const results = await Promise.all(names.map(async (name) => {
+    const detail = await deps.kubectl.getDeploy(namespace, name, kubeTarget)
+    if (!detail.ok) return undefined
+    const deployment = parseKubectlJson<KubeDeploymentLike>(detail.stdout)
+    if (deployment === undefined) return undefined
+    return deploymentImagesOf(namespace, { items: [deployment] }, undefined)
+      .filter((image) => isSameRepo(image.image, repo))[0]
+  }))
+  return results.filter((image): image is DeploymentImage => image !== undefined)
 }
 
 /** 自动发现出的目标：tag 即本次构建（证据 'tag'），再补 rollout / Pod 汇总 */
@@ -550,15 +588,19 @@ async function factsOfDiscovered(
   }
   if (!options.rollout) return base
 
-  const detail = await deps.kubectl.getDeploy(image.namespace, image.deployment, kubeTarget)
-  if (!detail.ok) {
-    warnings.push(`目标 ${image.namespace}/${image.deployment}：${detail.message}`)
-    return base
-  }
-  const deployment = parseKubectlJson<KubeDeploymentLike>(detail.stdout)
+  // 列表查询已经把 Deployment 本体带回来了，优先复用，省掉每个目标一次 get deploy
+  let deployment = image.raw
   if (deployment === undefined) {
-    warnings.push(`目标 ${image.namespace}/${image.deployment}：kubectl 输出不是合法 JSON`)
-    return base
+    const detail = await deps.kubectl.getDeploy(image.namespace, image.deployment, kubeTarget)
+    if (!detail.ok) {
+      warnings.push(`目标 ${image.namespace}/${image.deployment}：${detail.message}`)
+      return base
+    }
+    deployment = parseKubectlJson<KubeDeploymentLike>(detail.stdout)
+    if (deployment === undefined) {
+      warnings.push(`目标 ${image.namespace}/${image.deployment}：kubectl 输出不是合法 JSON`)
+      return base
+    }
   }
   return { ...base, ...(await metricsOf(deps, image.namespace, deployment, kubeTarget, warnings)) }
 }

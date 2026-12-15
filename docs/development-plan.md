@@ -35,7 +35,9 @@
   - 失败/取消构建不学习（用户决策）；
   - 解析优先级：会话确认 > 会话日志 > 全局旧配置；
   - 实测 #5713 日志可完整解析出 5 个 Deployment，自动学习 + 发现端到端通过；
-  - 无 `configEditor` 时部署配置落 `deploy.json` 并即时生效；构建被清理（404）时返回告警而非抛错。
+  - 无 `configEditor` 时部署配置落 `deploy.json` 并即时生效；构建被清理（404）时返回告警而非抛错；
+  - 性能优化：hint 快路径（按 Session 学到的 Deployment 名并行 get，不列 namespace）、
+    列表缓存 30s 并后台预热、部署事实 10s 缓存、复用列表里的 Deployment 本体、并行 Pod 查询。
 - 明确不做：集群写操作、自动重试/部署、业务功能验收、分支流向策略。
 
 ## 当前状态
@@ -61,7 +63,7 @@
 
 ```text
 lint / typecheck / test / build 通过
-600 tests
+601 tests
 ```
 
 ## P0 / P1（已完成）

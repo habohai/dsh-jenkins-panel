@@ -266,7 +266,25 @@ function dispatch(method: string, body: RouteBody, deps: JenkinsRoutesDeps): Pro
     }
     case 'deploy.facts': {
       if (deps.deploy === undefined) {
-        return Promise.resolve({ configured: false, targets: [], warnings: ['未配置 deployTargets'] })
+        return Promise.resolve({
+          configured: false,
+          environment: null,
+          mappingSource: null,
+          needsConfig: false,
+          candidates: [],
+          build: {
+            connection: typeof body.connection === 'string' ? body.connection : '',
+            jobName: typeof body.jobName === 'string' ? body.jobName : '',
+            buildNumber: typeof body.buildNumber === 'number' ? body.buildNumber : null,
+            result: null,
+            commit: null,
+            pipelineCommit: null,
+            branch: null,
+          },
+          targets: [],
+          siblings: [],
+          warnings: ['未配置 deployTargets'],
+        })
       }
       let jobName = typeof body.jobName === 'string' && body.jobName !== '' ? body.jobName : undefined
       let buildNumber = asInt(body.buildNumber)

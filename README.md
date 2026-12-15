@@ -56,6 +56,9 @@ deployment.apps/kubeflow-dashboard configured        ← 服务清单直接来�
 - 识别出多个候选 → 不猜：面板显示候选，人工点「使用此映射」后才生效（`session-confirmed`）；
 - 失败/取消的构建不学习（用户决策：只学成功构建）；
 - 会话侧映射存在插件 registry 文件里（`deployHints`），随 TTL 清理，不污染 profile 配置。
+- 性能：列表结果缓存 30s；会话 hint 已带 Deployment 清单时走快路径（按名字并行 get，不列整个
+  namespace，实测 5 个服务 ~0.45s，而列 namespace 在 Rancher context 上一次可达数十秒），
+  后台预热列表缓存；同一构建的部署事实缓存 10s；多 namespace / 多目标的 kubectl 调用并行。
 
 `jenkins_deploy_facts` 解析优先级：`会话确认 > 会话日志学习 > 全局 deployTargets（旧配置兜底）`。
 返回里 `targets` 是本次构建实际部署的服务（按镜像仓库自动发现、tag 严格相等），`siblings` 是同仓库

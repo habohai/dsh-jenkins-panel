@@ -22,6 +22,8 @@ export interface DeploymentImage {
   tag: string
   /** 从 tag 解析出的应用 commit（解析不出 null） */
   commit: string | null
+  /** 原始 Deployment（列表查询已带回，避免再单独 get deploy 一次） */
+  raw?: KubeDeploymentLike
 }
 
 /** kubectl `get deploy -o json` 里用到的字段（只声明必要面） */
@@ -77,7 +79,7 @@ export function deploymentImagesOf(
     const image = picked?.image
     if (typeof image !== 'string' || image === '') continue
     const tag = tagOfImage(image)
-    out.push({ namespace, deployment: name, image, tag, commit: parseCommitFromTag(tag) })
+    out.push({ namespace, deployment: name, image, tag, commit: parseCommitFromTag(tag), raw: item })
   }
   return out
 }

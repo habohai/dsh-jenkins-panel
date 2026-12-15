@@ -401,15 +401,28 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       else resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') })
     })
   }))
-  const collectFacts = (input: Parameters<typeof collectDeployFacts>[1]) =>
-    collectDeployFacts(
+  // 部署事实短缓存：同一构建反复打开详情/刷新时避免重复 kubectl；映射或环境变化时失效
+  const deployFactsCache = new Map<string, { at: number; facts: Awaited<ReturnType<typeof collectDeployFacts>> }>()
+  const DEPLOY_FACTS_TTL_MS = 10_000
+  const clearDeployFactsCache = () => deployFactsCache.clear()
+  const collectFacts = (input: Parameters<typeof collectDeployFacts>[1]) => {
+    const key = [
+      input.connection ?? '', input.jobName, input.buildNumber ?? '', input.sessionId ?? '',
+      input.branch ?? '', input.repoPath ?? '',
+    ].join('\u0000')
+    const hit = deployFactsCache.get(key)
+    if (hit !== undefined && Date.now() - hit.at < DEPLOY_FACTS_TTL_MS) return Promise.resolve(hit.facts)
+    return collectDeployFacts(
       {
         getClient,
         targets: config.deployTargets,
         environments: currentEnvironments,
         connectionEnvironments: currentConnectionEnvironments,
         hintsOfSession: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
-        saveHint: (hint) => triggerRegistry.recordDeployHint(hint),
+        saveHint: (hint) => {
+          clearDeployFactsCache()
+          return triggerRegistry.recordDeployHint(hint)
+        },
         getBuildLog: async (connection, jobName, buildNumber, tail) => {
           const client = await getClient(connection)
           return (await client.getBuildLog(jobName, buildNumber, { tail })).log
@@ -419,7 +432,11 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
         defaultContext: currentKubectl.context.trim() === '' ? undefined : currentKubectl.context.trim(),
       },
       input,
-    )
+    ).then((facts) => {
+      deployFactsCache.set(key, { at: Date.now(), facts })
+      return facts
+    })
+  }
   // ⑧ 工具注册（triggerRegistry 接线：build_trigger/retry 成功时写总览记录 + 工作区解析；
   //   listConnections 接线：jenkins_connection_list 枚举连接清单，与 conn.list 路由同源）
   registerJenkinsTools(ctx, {
@@ -469,7 +486,10 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
             environments: config.environments,
             connectionEnvironments: config.connectionEnvironments,
             hintsOfSession: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
-            saveHint: (hint) => triggerRegistry.recordDeployHint(hint),
+            saveHint: (hint) => {
+              clearDeployFactsCache()
+              return triggerRegistry.recordDeployHint(hint)
+            },
             getBuildLog: async (connection, jobName, buildNumber, tail) => {
               const client = await getClient(connection)
               return (await client.getBuildLog(jobName, buildNumber, { tail })).log
@@ -501,8 +521,14 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       }),
       hints: {
         list: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
-        confirm: (hint) => triggerRegistry.recordDeployHint(hint),
-        remove: (sessionId, key) => triggerRegistry.deleteDeployHints(sessionId, key),
+        confirm: (hint) => {
+          clearDeployFactsCache()
+          return triggerRegistry.recordDeployHint(hint)
+        },
+        remove: (sessionId, key) => {
+          clearDeployFactsCache()
+          return triggerRegistry.deleteDeployHints(sessionId, key)
+        },
       },
       updateConfig: async (next) => {
         const environments = ((next as { environments?: unknown }).environments ?? []) as typeof config.environments
@@ -527,6 +553,7 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
         currentConnectionEnvironments = connectionEnvironments
         currentKubectl = kubectl
         kubectlRunner = buildKubectlRunner()
+        clearDeployFactsCache()
       },
     },
     settings: {

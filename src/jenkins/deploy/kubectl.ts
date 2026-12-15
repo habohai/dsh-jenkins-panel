@@ -29,7 +29,7 @@ const MAX_BUFFER = 2 * 1024 * 1024
  * 一次 `get deploy -o json` 可能要几十秒；面板 5s 刷新会把它放大成风暴。
  * 缓存只用于 listDeploys（服务发现），单资源查询不缓存。
  */
-const LIST_CACHE_TTL_MS = 15_000
+const LIST_CACHE_TTL_MS = 30_000
 
 /** kubectl 失败分类 */
 export type KubectlFailureKind = 'not-found' | 'forbidden' | 'timeout' | 'unavailable' | 'failed'
@@ -181,6 +181,8 @@ export interface KubectlRunner {
   listDeploys(namespace: string, target?: KubectlTarget): Promise<KubectlResult>
   /** 校验某个 kube context 是否存在（缓存；缺省 context 返回 available 列表） */
   ensureContext(context: string): Promise<KubectlResult>
+  /** 读 30s 内的列表缓存（不发起 kubectl；用于选择快路径，undefined = 未命中） */
+  cachedDeploys?(namespace: string, target?: KubectlTarget): KubectlResult | undefined
 }
 
 /** 构造执行器（config.binary/kubeconfig/timeoutMs；exec 可注入） */
@@ -243,6 +245,11 @@ export function createKubectlRunner(config: KubectlConfig, exec: ExecFileFn = de
     getPods: (namespace, selector, target) => run({ kind: 'get-pods', namespace, selector }, target),
     rolloutStatus: (namespace, deployment, target) => run({ kind: 'rollout-status', namespace, deployment }, target),
     listDeploys: listWithCache,
+    cachedDeploys: (namespace, target) => {
+      const key = [target?.context ?? '', target?.kubeconfig ?? '', namespace].join('|')
+      const hit = listCache.get(key)
+      return hit !== undefined && Date.now() - hit.at < LIST_CACHE_TTL_MS ? hit.result : undefined
+    },
     async ensureContext(context) {
       let name: string
       try {

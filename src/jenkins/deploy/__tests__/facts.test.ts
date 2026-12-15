@@ -338,6 +338,30 @@ describe('会话侧映射与日志自动学习（v3）', () => {
     expect(getBuildLog).not.toHaveBeenCalled()
   })
 
+  it('hint 带 Deployment 清单且列表未缓存：直接按名字并行取（快路径）', async () => {
+    const listDeploys = vi.fn(async () => ({ ok: true as const, stdout: deployList([]) }))
+    const getDeploy = vi.fn(async (_ns: string, name: string) =>
+      ({ ok: true as const, stdout: JSON.stringify(deploy(name, `${REPO}:${BUILD_TAG}`)) }))
+    const facts = await collectDeployFacts(
+      deps({
+        targets: [],
+        connectionEnvironments: { 'ai-dx': 'ai-dx-test' },
+        hintsOfSession: () => [{
+          sessionId: 's1', connection: 'ai-dx', jobName: 'ai-dx', appName: 'taichu-studio',
+          imageRepo: REPO, environment: 'ai-dx-test', namespace: 'infra',
+          deployments: ['kubeflow-dashboard', 'kubeflow-watch'],
+          buildNumber: null, tag: null, confidence: 'log', learnedAt: 1,
+        }],
+        kubectl: kubectlStub({ getDeploy, listDeploys, cachedDeploys: () => undefined }),
+      }),
+      { ...input, sessionId: 's1' },
+    )
+    expect(facts.targets.map((target) => target.deployment).sort()).toEqual(['kubeflow-dashboard', 'kubeflow-watch'])
+    expect(getDeploy).toHaveBeenCalledTimes(2)
+    // 后台预热列表缓存（不阻塞本次返回）
+    expect(listDeploys).toHaveBeenCalledTimes(1)
+  })
+
   it('成功构建 + 无映射：从日志学习并保存到会话', async () => {
     const saveHint = vi.fn(async () => {})
     const facts = await collectDeployFacts(
