@@ -249,8 +249,9 @@ export function BuildLogView({ connection, jobName, buildNumber, queued, session
   return (
     <div className="jenkins_logView">
       {error && <div className="jenkins_tnodeError">{error}</div>}
-      {/* 提示信息移到日志框上方（用户 V7 要求），日志框下探填满其余高度 */}
-      <div className="jenkins_note">
+      {/* 日志头部：左侧提示，右侧操作按钮（同一行，窄面板自动换行） */}
+      <div className="jenkins_logHead">
+      <div className="jenkins_note jenkins_logNote">
         {view.kind === 'page'
           ? `分段查看：第 ${view.start + 1}–${Math.min(totalLines, view.start + LOG_PAGE_SIZE)} 行 / 共 ${totalLines} 行。`
           : isFollowing(followOn, streamMoreData)
@@ -265,16 +266,7 @@ export function BuildLogView({ connection, jobName, buildNumber, queued, session
           </>
         )}
       </div>
-      <pre className="jenkins_log" ref={logRef}>
-        {lines.map((line, i) => (
-          <div key={i} className={isErrorLine(line) ? 'jenkins_logLine jenkins_logErr' : 'jenkins_logLine'}>
-            <span className="jenkins_logLn">{lineBase + i + 1}</span>
-            {line || ' '}
-          </div>
-        ))}
-      </pre>
-      {/* 操作按钮移到日志框下方（用户 V10 反馈），仍居右展示 */}
-      <div className="jenkins_toolbar">
+      <div className="jenkins_toolbar jenkins_logActions">
         <button
           type="button"
           className="jenkins_pillBtn"
@@ -310,6 +302,15 @@ export function BuildLogView({ connection, jobName, buildNumber, queued, session
           自动跟随：{followOn ? '开' : '关'}
         </button>
       </div>
+      </div>
+      <pre className="jenkins_log" ref={logRef}>
+        {lines.map((line, i) => (
+          <div key={i} className={isErrorLine(line) ? 'jenkins_logLine jenkins_logErr' : 'jenkins_logLine'}>
+            <span className="jenkins_logLn">{lineBase + i + 1}</span>
+            {line || ' '}
+          </div>
+        ))}
+      </pre>
     </div>
   )
 }

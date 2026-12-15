@@ -245,6 +245,8 @@ export interface QueueItem {
 export interface WorkspaceInfo {
   jobName: string
   workspacePath?: string
+  /** 运行工作空间的节点/Pod 名（控制器 /ws 取不到时，从最近构建日志解析） */
+  workspaceNode?: string
   lastBuildTime?: string
   lastBuildNumber?: number
   lastBuildResult?: string

@@ -14,6 +14,7 @@
  *   失败自动分析（analysis.enabled 默认开）：ctx.agents 回推触发会话，注册表 onBuildFailed
  *   → failure-analysis.handle → agent.followup 注入分析任务书（见 jenkins/failure-analysis.ts）。
  */
+import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -23,7 +24,11 @@ import {
   archiveSettings,
   saveSettings,
   settingsFile,
+  deployFile,
+  loadDeployConfigFile,
+  saveDeployConfigFile,
   writeConnectionsToConfig,
+  writeDeployConfigToConfig,
   type ConfigEditorFace,
 } from './jenkins/settings.js'
 
@@ -31,6 +36,10 @@ import { clientFor, createConnectionRegistry, listConnections, type JenkinsConne
 import { createFailureAnalysis, type AnalysisAgentLike } from './jenkins/failure-analysis.js'
 import { createBuildNotifications } from './jenkins/notifications.js'
 import { backfillTriggerMeta, createExternalWatch } from './jenkins/external-watch.js'
+import { collectDeployFacts } from './jenkins/deploy/facts.js'
+import { createGitRunner } from './jenkins/deploy/git.js'
+import { createKubectlRunner } from './jenkins/deploy/kubectl.js'
+import type { DeployEnvironment, DeployTargetConfig, KubectlConfig } from './jenkins/deploy/types.js'
 import { migrateLegacyDataDir } from './jenkins/legacy-migration.js'
 import { createTriggerRegistry, registryFile, type TriggerRecord } from './jenkins/registry.js'
 import { resolveWorkspaceIdOfSession, type WorkspaceRegistryLike } from './jenkins/workspace-resolve.js'
@@ -79,6 +88,14 @@ export interface ConfigShape {
     /** 初始拉取日志的行数提示（注入会话的分析任务书带给模型） */
     tailLines: number
   }
+  /** 部署事实：部署环境（kube context + 命名空间范围） */
+  environments: DeployEnvironment[]
+  /** 连接 → 部署环境名（全局只配这个对应关系） */
+  connectionEnvironments: Record<string, string>
+  /** 部署事实：显式「构建 → 环境/镜像仓库」映射（旧配置/兜底；为空时走会话侧自动学习） */
+  deployTargets: DeployTargetConfig[]
+  /** kubectl 只读查询配置（部署事实 v1） */
+  kubectl: KubectlConfig
   notifications: {
     /** 构建完成主动通知（默认开；会话在线时回推一条 notice） */
     enabled: boolean
@@ -127,6 +144,44 @@ export const Config: Schema<ConfigShape> = Schema.object({
   analysis: Schema.object({
     enabled: Schema.boolean().default(true), // 默认开：失败后自动在触发会话里分析原因
     tailLines: Schema.number().default(100), // 分析任务书建议的首拉日志行数
+  }),
+  // 部署事实（可选，默认关闭）：环境 = kube context + 命名空间范围
+  environments: Schema.array(
+    Schema.object({
+      name: Schema.string().required(),
+      kubeContext: Schema.string().required(),
+      kubeconfig: Schema.string(),
+      namespaces: Schema.array(Schema.string()).default([]),
+    }),
+  ).default([]),
+  // 连接 → 环境名（全局只配这条对应关系；映射由会话侧从构建日志自动学习）
+  connectionEnvironments: Schema.dict(Schema.string()).default({}),
+  // 部署映射（旧配置/兜底）：按 imageRepo 自动发现服务，绝不从 app_name 推导 Deployment
+  deployTargets: Schema.array(
+    Schema.object({
+      connection: Schema.string(),
+      jobName: Schema.string().required(),
+      appNameParam: Schema.string().default('app_name'),
+      matches: Schema.object({ appName: Schema.string() }),
+      environment: Schema.string().required(),
+      imageRepo: Schema.string().required(),
+      exclude: Schema.array(Schema.string()).default([]),
+      targets: Schema.array(
+        Schema.object({
+          namespace: Schema.string().required(),
+          deployment: Schema.string().required(),
+          container: Schema.string(),
+        }),
+      ),
+      repoPath: Schema.string(),
+    }),
+  ).default([]),
+  // kubectl 只读执行配置（部署事实 v1）
+  kubectl: Schema.object({
+    binary: Schema.string().default('kubectl'),
+    kubeconfig: Schema.string().default(''),
+    timeoutMs: Schema.number().default(8_000),
+    context: Schema.string().default(''),
   }),
   // 构建完成主动通知（成功/取消默认回推；失败仍走 analysis，避免双重唤醒）
   notifications: Schema.object({
@@ -321,6 +376,67 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       triggerRegistry.dispose()
     }
   }, 'dsh-jenkins-panel: trigger registry lifecycle')
+  // 部署事实（可选，默认关闭）：kubectl/git 只读执行器 + 配置映射；未配置时不注册工具。
+  // 配置来源：Config（profile patch）优先；无 ConfigEditor 时退回 deploy.json 文件（可在设置页保存）。
+  const savedDeploy = await loadDeployConfigFile(deployFile(profileDataDir()), (m) => console.log(`[dsh-jenkins-panel] ${m}`))
+  let currentEnvironments = (savedDeploy?.environments.length ?? 0) > 0
+    ? (savedDeploy?.environments as typeof config.environments)
+    : config.environments
+  let currentConnectionEnvironments = Object.keys(savedDeploy?.connectionEnvironments ?? {}).length > 0
+    ? savedDeploy!.connectionEnvironments
+    : config.connectionEnvironments
+  let currentKubectl = (savedDeploy?.kubectl as typeof config.kubectl | undefined) ?? config.kubectl
+  const deployConfigured = config.deployTargets.length > 0 || currentEnvironments.length > 0
+  const buildKubectlRunner = () => createKubectlRunner({
+    binary: currentKubectl.binary,
+    kubeconfig: currentKubectl.kubeconfig,
+    timeoutMs: currentKubectl.timeoutMs,
+    context: currentKubectl.context,
+  })
+  let kubectlRunner = buildKubectlRunner()
+  const gitRunner = createGitRunner((file, args, options) => new Promise((resolve, reject) => {
+    // 与 kubectl 同一执行约定：参数数组、无 shell、超时与输出上限由调用方给定
+    execFile(file, [...args], { timeout: options.timeout, maxBuffer: options.maxBuffer, encoding: 'utf8' }, (err, stdout, stderr) => {
+      if (err) reject(Object.assign(err, { stdout: String(stdout ?? ''), stderr: String(stderr ?? '') }))
+      else resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') })
+    })
+  }))
+  // 部署事实短缓存：同一构建反复打开详情/刷新时避免重复 kubectl；映射或环境变化时失效
+  const deployFactsCache = new Map<string, { at: number; facts: Awaited<ReturnType<typeof collectDeployFacts>> }>()
+  const DEPLOY_FACTS_TTL_MS = 10_000
+  const clearDeployFactsCache = () => deployFactsCache.clear()
+  const collectFacts = (input: Parameters<typeof collectDeployFacts>[1]) => {
+    const key = [
+      input.connection ?? '', input.jobName, input.buildNumber ?? '', input.sessionId ?? '',
+      input.branch ?? '', input.repoPath ?? '',
+    ].join('\u0000')
+    const hit = deployFactsCache.get(key)
+    if (hit !== undefined && Date.now() - hit.at < DEPLOY_FACTS_TTL_MS) return Promise.resolve(hit.facts)
+    return collectDeployFacts(
+      {
+        getClient,
+        targets: config.deployTargets,
+        environments: currentEnvironments,
+        connectionEnvironments: currentConnectionEnvironments,
+        hintsOfSession: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
+        saveHint: (hint) => {
+          clearDeployFactsCache()
+          return triggerRegistry.recordDeployHint(hint)
+        },
+        getBuildLog: async (connection, jobName, buildNumber, tail) => {
+          const client = await getClient(connection)
+          return (await client.getBuildLog(jobName, buildNumber, { tail })).log
+        },
+        kubectl: kubectlRunner,
+        git: gitRunner,
+        defaultContext: currentKubectl.context.trim() === '' ? undefined : currentKubectl.context.trim(),
+      },
+      input,
+    ).then((facts) => {
+      deployFactsCache.set(key, { at: Date.now(), facts })
+      return facts
+    })
+  }
   // ⑧ 工具注册（triggerRegistry 接线：build_trigger/retry 成功时写总览记录 + 工作区解析；
   //   listConnections 接线：jenkins_connection_list 枚举连接清单，与 conn.list 路由同源）
   registerJenkinsTools(ctx, {
@@ -361,6 +477,30 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
       })
     },
     listConnections: () => listConnections(registry, ctx.credentials),
+    sessionIdOf: (exec) => exec.agent?.id,
+    ...(deployConfigured
+      ? {
+          deploy: {
+            getClient,
+            targets: config.deployTargets,
+            environments: config.environments,
+            connectionEnvironments: config.connectionEnvironments,
+            hintsOfSession: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
+            saveHint: (hint) => {
+              clearDeployFactsCache()
+              return triggerRegistry.recordDeployHint(hint)
+            },
+            getBuildLog: async (connection, jobName, buildNumber, tail) => {
+              const client = await getClient(connection)
+              return (await client.getBuildLog(jobName, buildNumber, { tail })).log
+            },
+            kubectl: kubectlRunner,
+            git: gitRunner,
+            sessionIdOf: (exec) => exec.agent?.id,
+            ...(config.kubectl.context.trim() === '' ? {} : { defaultContext: config.kubectl.context.trim() }),
+          },
+        }
+      : {}),
   })
   // ⑨ /jenkins/api/* 路由（HOST-M1-09）：面板取数；workspace='current' 解析当前工作区，conn.list 数据源 = listConnections 绑定
   registerJenkinsRoutes(ctx, {
@@ -371,6 +511,51 @@ export async function apply(ctx: Context, config: ConfigShape): Promise<void> {
     getSessionCwd,
     resolveWorkspaceId,
     workspaceNameOf,
+    deploy: {
+      facts: collectFacts,
+      getConfig: () => ({
+        environments: currentEnvironments,
+        connectionEnvironments: currentConnectionEnvironments,
+        targets: config.deployTargets,
+        kubectl: currentKubectl,
+      }),
+      hints: {
+        list: (sessionId) => triggerRegistry.deployHintsOf(sessionId),
+        confirm: (hint) => {
+          clearDeployFactsCache()
+          return triggerRegistry.recordDeployHint(hint)
+        },
+        remove: (sessionId, key) => {
+          clearDeployFactsCache()
+          return triggerRegistry.deleteDeployHints(sessionId, key)
+        },
+      },
+      updateConfig: async (next) => {
+        const environments = ((next as { environments?: unknown }).environments ?? []) as typeof config.environments
+        const connectionEnvironments = ((next as { connectionEnvironments?: unknown }).connectionEnvironments ?? {}) as typeof config.connectionEnvironments
+        const kubectl = next.kubectl as typeof config.kubectl
+        if (editor !== undefined) {
+          await writeDeployConfigToConfig(editor, name, {
+            environments,
+            connectionEnvironments,
+            deployTargets: next.targets,
+            kubectl,
+          })
+        } else {
+          // 无 ConfigEditor（部分运行环境）：写入 deploy.json，并即时生效（无需重载）
+          await saveDeployConfigFile(deployFile(profileDataDir()), {
+            environments,
+            connectionEnvironments,
+            kubectl: kubectl as unknown as Record<string, unknown>,
+          }, (m) => console.log(`[dsh-jenkins-panel] ${m}`))
+        }
+        currentEnvironments = environments
+        currentConnectionEnvironments = connectionEnvironments
+        currentKubectl = kubectl
+        kubectlRunner = buildKubectlRunner()
+        clearDeployFactsCache()
+      },
+    },
     settings: {
       get: async () => currentSettings,
       update: async (next) => {

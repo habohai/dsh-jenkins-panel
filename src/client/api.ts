@@ -165,6 +165,7 @@ export interface Artifact {
 export interface WorkspaceInfo {
   jobName: string
   workspacePath?: string
+  workspaceNode?: string
   lastBuildTime?: string
   lastBuildNumber?: number
   lastBuildResult?: string
@@ -426,6 +427,178 @@ export interface TriggeredListQuery {
   status?: TriggerStatus[]
   limit?: number
   offset?: number
+}
+
+/* ── 部署事实（deploy.facts；需求 20261202-deploy-facts §5 T1/T2） ── */
+
+/** rollout 结论（与服务端一致） */
+export type RolloutState = 'complete' | 'progressing' | 'failed' | 'unknown'
+
+export interface DeployTargetFacts {
+  connection: string
+  environment: string
+  cluster: string | null
+  namespace: string
+  deployment: string
+  container?: string
+  image: string
+  tag: string
+  commit: string | null
+  digest: string | null
+  rollout: {
+    state: RolloutState
+    updatedReplicas: number
+    availableReplicas: number
+    readyReplicas: number
+    replicas: number
+  }
+  pods: { total: number; running: number; restarts: number; worst: { name: string; phase: string; restarts: number } | null }
+  deployedAt: string | null
+  isCurrent: boolean | null
+  isCurrentEvidence: 'commit' | 'tag' | 'tag-window' | 'none'
+}
+
+export interface DeployAncestryFacts {
+  branch: string
+  remote: string
+  checkedIn: string
+  isAncestor: boolean | null
+}
+
+export interface DeploySiblingFacts {
+  namespace: string
+  deployment: string
+  tag: string
+  commit: string | null
+  image: string
+}
+
+export interface DeployFacts {
+  configured: boolean
+  environment: string | null
+  mappingSource: 'session-log' | 'session-confirmed' | 'global' | null
+  needsConfig: boolean
+  candidates: DeployCandidateFacts[]
+  siblings: DeploySiblingFacts[]
+  build?: {
+    connection: string
+    jobName: string
+    buildNumber: number | null
+    result: string | null
+    commit: string | null
+    pipelineCommit: string | null
+    branch: string | null
+    url?: string
+  }
+  targets: DeployTargetFacts[]
+  ancestry?: DeployAncestryFacts
+  warnings: string[]
+}
+
+/** 部署环境（kube context + 命名空间范围） */
+export interface DeployEnvironmentConfig {
+  name: string
+  kubeContext: string
+  kubeconfig?: string
+  namespaces: string[]
+}
+
+/** 一条「构建 → 环境 + 镜像仓库」映射（与服务端 DeployTargetConfig 同形） */
+export interface DeployTargetConfig {
+  connection?: string
+  jobName: string
+  appNameParam?: string
+  matches?: { appName?: string }
+  environment: string
+  imageRepo: string
+  exclude?: string[]
+  targets?: Array<{ namespace: string; deployment: string; container?: string }>
+  repoPath?: string
+}
+
+/** 会话侧学习到的部署映射 */
+export interface DeployHint {
+  sessionId: string
+  connection: string
+  jobName: string
+  appName: string | null
+  imageRepo: string
+  environment: string | null
+  namespace: string | null
+  deployments: string[]
+  buildNumber: number | null
+  tag: string | null
+  confidence: 'log' | 'confirmed'
+  learnedAt: number
+}
+
+/** 待确认的候选映射 */
+export interface DeployCandidateFacts {
+  imageRepo: string
+  tag: string | null
+  commit: string | null
+  namespace: string | null
+  deployments: string[]
+  environmentToken: string | null
+}
+
+/** 部署相关配置（deploy.get / deploy.update 形状） */
+export interface DeployConfigPayload {
+  environments: DeployEnvironmentConfig[]
+  connectionEnvironments: Record<string, string>
+  targets: DeployTargetConfig[]
+  kubectl: { binary: string; kubeconfig: string; timeoutMs: number; context: string }
+}
+
+/** deploy.get：部署目标与 kubectl 配置 */
+export function fetchDeployConfig(opts: ApiCallOptions = {}): Promise<DeployConfigPayload> {
+  return callApi<DeployConfigPayload>('deploy.get', {}, opts)
+}
+
+/** deploy.update：写入 profile patch（host 经 ConfigEditor；无编辑器时报错提示手改 YAML） */
+export function updateDeployConfig(
+  config: DeployConfigPayload,
+  opts: ApiCallOptions = {},
+): Promise<{ ok: boolean; message: string }> {
+  return callApi<{ ok: boolean; message: string }>('deploy.update', config as unknown as Record<string, unknown>, opts)
+}
+
+/** deploy.hints：当前会话已学习/已确认的部署映射 */
+export function fetchDeployHints(sessionId: string, opts: ApiCallOptions = {}): Promise<DeployHint[]> {
+  return callApi<DeployHint[]>('deploy.hints', {}, { ...opts, sessionId })
+}
+
+/** deploy.hint.confirm：把候选映射保存到当前会话（人工确认） */
+export function confirmDeployHint(
+  sessionId: string,
+  hint: {
+    connection: string
+    jobName: string
+    appName: string | null
+    imageRepo: string
+    environment: string | null
+    namespace: string | null
+    deployments: string[]
+    buildNumber: number | null
+    tag: string | null
+  },
+  opts: ApiCallOptions = {},
+): Promise<{ ok: boolean }> {
+  return callApi<{ ok: boolean }>('deploy.hint.confirm', hint as unknown as Record<string, unknown>, { ...opts, sessionId })
+}
+
+/** deploy.hint.delete：删除当前会话的映射 */
+export function deleteDeployHint(sessionId: string, key: { connection: string; jobName: string; appName: string | null }, opts: ApiCallOptions = {}) {
+  return callApi<{ deleted: number }>('deploy.hint.delete', key as unknown as Record<string, unknown>, { ...opts, sessionId })
+}
+
+/** deploy.facts：一次构建的部署事实（只读；未配置 deployTargets 时 configured=false） */
+export function fetchDeployFacts(
+  connection: string,
+  params: { jobName: string; buildNumber?: number; branch?: string; repoPath?: string },
+  opts: ApiCallOptions = {},
+): Promise<DeployFacts> {
+  return callApi<DeployFacts>('deploy.facts', params as Record<string, unknown>, { ...opts, connection })
 }
 
 /** triggered.list：对话触发的构建记录（默认当前工作区，跨会话聚合；可选连接/状态收敛） */

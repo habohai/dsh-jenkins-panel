@@ -3,6 +3,43 @@
 > 基线：`0.2.0-rc.1`，当前 `main` 已包含右侧栏面板、触发记录、失败分析与构建完成通知。
 > 本文记录“已实现 / 待实现 / 明确不做”，避免重复讨论和误实现。
 
+## dsh 0.3.0-rc.1 适配
+
+- 运行版本 0.3.0-rc.1；插件 `engines.dsh` 声明 `^0.3.0-rc.1`（此前无 engines，依赖 peer `^0.2.0-rc.2`，被 0.3 拒绝加载）。
+- peer 依赖同步到 0.3 系列；本地 devDependencies 安装 0.3 类型用于 typecheck。
+- 对照 upgrade-guide（v0.2.0-rc.2 → v0.3.0-alpha.1）：WebServer 路由默认 `auth: required`（本插件面板路由本就要求登录，无需匿名声明）；工具注册 `ctx.tools.register` 仍可用；客户端模块元信息为可选，旧式自注入 `<style>` 仍被支持。
+- profile 配置行 id 修正为 bundle 行 id `@developerdh/dsh-jenkins-panel`（此前写成 `jenkins-panel`，配置从未生效）。
+- 验证：插件重载成功、27 个工具可见；`jenkins_deploy_facts` 对 #5927 真实验证（日志学习 + 发现 + kubectl）。
+
+## 部署事实（v1，可选能力）
+
+- 需求：`docs/requirements/20261202-deploy-facts.md`（用户提出：主 agent 为回答「这次构建换了哪个镜像、生效没有、现在跑的是谁的代码」，要 4–8 次 kubectl 试错）。
+- v1 交付：`jenkins_deploy_facts` 工具 + 构建详情「部署」区块 + `deployTargets`/`kubectl` 配置 + 单测。
+- v1.1（同日）：集群维度改为显式 `kubeContext`，强制 `--context`，杜绝按宿主机 current-context 误查。
+- v2（同日，用户提出「环境绑定 + 服务枚举不全」）：新增 `environments` 实体（kubeContext + namespaces），
+  映射改为「环境 + 精确镜像仓库」，服务由 `kubectl get deploy` **自动发现**并按本次构建 tag 收敛；
+  `isCurrent` 升级为 tag 严格相等；新增 `siblings`（同仓库落后服务）与面板配置区。
+  实测发现 `--context ai-dx` 走 Rancher 模拟账号，一次列 Deployment 可达 ~60s，故加
+  `--request-timeout` 与 15s 列表缓存，避免面板 5s 刷新放大成查询风暴。
+- 取舍：v1 选宿主机 kubectl（零新依赖、kubeconfig 已在开发机），不选 k8s client（凭据与依赖成本高）；
+  v2 再把事实源交给流水线产物 `deploy.json`（返回结构不变，实现层隔离）。
+- rollout 结论从 Deployment status 推导（一次 `get deploy`，天然有界），不调 `rollout status` 等完成。
+- `isCurrent` 强证据 = commit 直接相等；ai-dx 的流水线仓库构建用镜像 tag 的「分支 + 时间窗口」判定，
+  证据记在 `isCurrentEvidence`，避免把流水线仓库 commit 误当成应用 commit。
+- 集群维度：每映射显式 `kubeContext`，强制 `--context`，context 不存在 → 只告警不查询（防止按宿主机
+  current-context 读到别的集群的事实）；面板设置卡片可编辑映射与 kubectl 配置。
+- v3（同日，用户提出「映射应放会话侧、从日志自动学」）：
+  - 全局只保留 `environments` + `connectionEnvironments` + `kubectl`（kubeContext 或 kubeconfig 均可）；
+  - 会话侧 `deployHints`（存 registry，随 TTL 清理）：成功构建后从日志解析「镜像仓库/tag/namespace/
+    Deployment 清单」，唯一则自动记录，多个候选则面板人工确认；
+  - 失败/取消构建不学习（用户决策）；
+  - 解析优先级：会话确认 > 会话日志 > 全局旧配置；
+  - 实测 #5713 日志可完整解析出 5 个 Deployment，自动学习 + 发现端到端通过；
+  - 无 `configEditor` 时部署配置落 `deploy.json` 并即时生效；构建被清理（404）时返回告警而非抛错；
+  - 性能优化：hint 快路径（按 Session 学到的 Deployment 名并行 get，不列 namespace）、
+    列表缓存 30s 并后台预热、部署事实 10s 缓存、复用列表里的 Deployment 本体、并行 Pod 查询。
+- 明确不做：集群写操作、自动重试/部署、业务功能验收、分支流向策略。
+
 ## 当前状态
 
 已完成：
@@ -26,7 +63,7 @@
 
 ```text
 lint / typecheck / test / build 通过
-502 tests
+601 tests
 ```
 
 ## P0 / P1（已完成）

@@ -32,6 +32,47 @@ export interface SavedSettings {
   connections: JenkinsConnectionMeta[]
 }
 
+/** 部署配置（无 ConfigEditor 时的文件兜底；也用于启动时覆盖 Config） */
+export interface SavedDeployConfig {
+  environments: unknown[]
+  connectionEnvironments: Record<string, string>
+  kubectl: Record<string, unknown>
+}
+
+/** 部署配置文件路径（与 settings.json 同目录） */
+export function deployFile(profileDataDir: string): string {
+  return `${profileDataDir.replace(/[\\/]+$/, '')}/dsh-jenkins-panel/deploy.json`
+}
+
+/** 读取 deploy.json；不存在/损坏返回 null */
+export async function loadDeployConfigFile(file: string, logger?: (m: string) => void): Promise<SavedDeployConfig | null> {
+  try {
+    const raw = await readFile(file, 'utf8')
+    const parsed = JSON.parse(raw) as Partial<SavedDeployConfig>
+    return {
+      environments: Array.isArray(parsed.environments) ? parsed.environments : [],
+      connectionEnvironments: typeof parsed.connectionEnvironments === 'object' && parsed.connectionEnvironments !== null
+        ? parsed.connectionEnvironments
+        : {},
+      kubectl: typeof parsed.kubectl === 'object' && parsed.kubectl !== null ? parsed.kubectl : {},
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      logger?.(`部署配置文件读取失败：${file} ${String(err)}`)
+    }
+    return null
+  }
+}
+
+/** 写入 deploy.json（原子写） */
+export async function saveDeployConfigFile(file: string, value: SavedDeployConfig, logger?: (m: string) => void): Promise<void> {
+  await mkdir(dirname(file), { recursive: true })
+  const tmp = `${file}.tmp`
+  await writeFile(tmp, JSON.stringify(value, null, 2), 'utf8')
+  await rename(tmp, file)
+  logger?.(`部署配置已保存：${file}（${value.environments.length} 个环境）`)
+}
+
 /** 读取 settings.json；不存在/损坏返回 null（调用方回退 Config + 备份损坏文件） */
 export async function loadSettings(file: string, logger?: (m: string) => void): Promise<SavedSettings | null> {
   let raw: string
@@ -105,6 +146,26 @@ export async function writeConnectionsToConfig(
     ...current,
     defaultConnection: next.defaultConnection,
     connections: next.connections,
+  }))
+}
+
+/**
+ * 把部署目标 / kubectl 配置写进本插件的 profile patch 条目（保留其余手改字段）。
+ * 与连接配置不同：部署配置**只**写 profile patch，不落 settings.json（避免两处事实源）。
+ */
+export async function writeDeployConfigToConfig(
+  editor: ConfigEditorFace,
+  packageName: string,
+  next: { environments?: unknown; connectionEnvironments?: unknown; deployTargets: unknown; kubectl: unknown },
+): Promise<void> {
+  const entry = editor.entries().find((e) => e.options.name === packageName)
+  if (!entry) throw new Error('未在 profile patch 中定位到本插件条目')
+  await editor.edit(entry, (current) => ({
+    ...current,
+    ...(next.environments === undefined ? {} : { environments: next.environments }),
+    ...(next.connectionEnvironments === undefined ? {} : { connectionEnvironments: next.connectionEnvironments }),
+    deployTargets: next.deployTargets,
+    kubectl: next.kubectl,
   }))
 }
 

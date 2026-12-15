@@ -313,6 +313,31 @@ describe('Queue / Workspace / View 系列', () => {
     expect(info.buildable).toBe(true)
   })
 
+  it('falls back to latest build log when controller /ws is unavailable (pipeline k8s agent)', async () => {
+    const calls: string[] = []
+    const client = createClient((cfg) => {
+      calls.push(String(cfg.url))
+      if (cfg.url === '/job/job/api/json') {
+        return {
+          data: {
+            name: 'job', fullName: 'job', url: 'u', color: 'blue', buildable: true, inQueue: false,
+            nextBuildNumber: 6, builds: [], property: [],
+            lastBuild: { number: 5, url: 'u', timestamp: 1_700_000_000_000, result: 'SUCCESS' },
+          },
+        }
+      }
+      if (cfg.url === '/job/job/ws') return new Error('404')
+      if (cfg.url === '/job/job/lastBuild/consoleText') {
+        return { data: 'Started by user\nRunning on ai-dx-5927-pod in /home/jenkins/agent/workspace/ai-dx\nWORKSPACE=/home/jenkins/agent/workspace/ai-dx\n' }
+      }
+      return new Error('unexpected')
+    })
+    const info = await client.getWorkspaceInfo('job')
+    expect(calls).toContain('/job/job/lastBuild/consoleText')
+    expect(info.workspacePath).toBe('/home/jenkins/agent/workspace/ai-dx')
+    expect(info.workspaceNode).toBe('ai-dx-5927-pod')
+  })
+
   it('listViews / getViewJobs use view endpoints', async () => {
     const seen: AxiosRequestConfig[] = []
     const client = createClient((cfg) => {

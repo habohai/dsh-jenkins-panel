@@ -93,6 +93,12 @@ export function WorkspaceView({ connection, jobName, queued, sessionId, errorNot
         <span className="jenkins_kvKey">路径：</span>
         <span>{info.workspacePath ?? '—'}</span>
       </div>
+      {info.workspaceNode !== undefined && (
+        <div className="jenkins_kv">
+          <span className="jenkins_kvKey">运行节点：</span>
+          <span>{info.workspaceNode}</span>
+        </div>
+      )}
       <div className="jenkins_kv">
         <span className="jenkins_kvKey">最后构建：</span>
         <span>
@@ -131,6 +137,17 @@ export function WorkspaceView({ connection, jobName, queued, sessionId, errorNot
         </div>
       )}
       {message && <div className="jenkins_opMessage">{message}</div>}
+      {info.workspacePath === undefined && (
+        <div className="jenkins_note">
+          未获取到工作空间路径：控制器 <code>/ws</code> 与最近构建日志里都没有工作空间线索。
+        </div>
+      )}
+      {info.workspacePath !== undefined && info.workspaceNode !== undefined && (
+        <div className="jenkins_note">
+          路径来自最近构建日志：工作空间运行在临时 agent/Pod 内，控制器 <code>/ws</code> 不可达，
+          「清理工作空间」对这类流水线可能无效。
+        </div>
+      )}
       <div className="jenkins_note">清理需 dry-run 预览 + 二次确认后执行。</div>
     </div>
   )

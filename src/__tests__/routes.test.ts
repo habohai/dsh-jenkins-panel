@@ -178,6 +178,90 @@ describe('triggered.*（总览，跨连接混合）', () => {
     expect(del.payload).toEqual({ ok: true, value: { deleted: 1 } })
   })
 
+  it('deploy.hints / deploy.hint.confirm / delete：按会话读写映射', async () => {
+    const confirm = vi.fn(async () => {})
+    const remove = vi.fn(async () => 1)
+    const { route } = createBed({
+      deploy: {
+        facts: vi.fn(),
+        hints: { list: (sessionId) => [{ sessionId, imageRepo: 'r/a/b' }], confirm, remove },
+      },
+    })
+    const list = await invoke(route, 'POST', '/jenkins/api/deploy.hints', { sessionId: 's1' })
+    expect((list.payload as { value: unknown[] }).value).toHaveLength(1)
+
+    const confirmed = await invoke(route, 'POST', '/jenkins/api/deploy.hint.confirm', {
+      sessionId: 's1', connection: 'ai-dx', jobName: 'ai-dx', imageRepo: 'r/a/b',
+    })
+    expect(confirmed.payload).toMatchObject({ ok: true })
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', confidence: 'confirmed' }))
+
+    await invoke(route, 'POST', '/jenkins/api/deploy.hint.delete', { sessionId: 's1', connection: 'ai-dx', jobName: 'ai-dx' })
+    expect(remove).toHaveBeenCalledWith('s1', { connection: 'ai-dx', jobName: 'ai-dx', appName: null })
+  })
+
+  it('deploy.facts：未接线时返回未配置说明（不改动其它 method）', async () => {
+    const { route } = createBed()
+    const res = await invoke(route, 'POST', '/jenkins/api/deploy.facts', { jobName: 'ai-dx' })
+    const value = (res.payload as { ok: boolean; value: { configured: boolean; warnings: string[] } }).value
+    expect(value.configured).toBe(false)
+    expect(value.warnings.join('\n')).toContain('deployTargets')
+  })
+
+  it('deploy.get：未接线时返回空配置；接线后回显配置', async () => {
+    const empty = await invoke(createBed().route, 'POST', '/jenkins/api/deploy.get', {})
+    expect((empty.payload as { value: { targets: unknown[] } }).value.targets).toEqual([])
+
+    const kubectl = { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: 'ai-dx' }
+    const { route } = createBed({
+      deploy: {
+        facts: vi.fn(),
+        getConfig: () => ({ environments: [], connectionEnvironments: {}, targets: [{ jobName: 'ai-dx' }], kubectl }),
+      },
+    })
+    const res = await invoke(route, 'POST', '/jenkins/api/deploy.get', {})
+    expect((res.payload as { value: { kubectl: { context: string } } }).value.kubectl.context).toBe('ai-dx')
+  })
+
+  it('deploy.update：不可写时报错；可写时透传 targets/kubectl', async () => {
+    const blocked = await invoke(createBed().route, 'POST', '/jenkins/api/deploy.update', { targets: [] })
+    expect(blocked.payload).toMatchObject({ ok: false, error: expect.stringContaining('不可写部署配置') })
+
+    const updateConfig = vi.fn(async () => {})
+    const { route } = createBed({ deploy: { facts: vi.fn(), updateConfig } })
+    const res = await invoke(route, 'POST', '/jenkins/api/deploy.update', {
+      targets: [{ jobName: 'ai-dx' }],
+      kubectl: { binary: 'kubectl', kubeconfig: '', timeoutMs: 8000, context: 'ai-dx' },
+    })
+    expect(res.payload).toMatchObject({ ok: true })
+    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ targets: [{ jobName: 'ai-dx' }] }))
+  })
+
+  it('deploy.facts：接线后把 jobName/buildNumber 交给 facts（不自行推导目标）', async () => {
+    const facts = vi.fn(async (input: { connection?: string; jobName: string; buildNumber?: number }) => ({
+      configured: true,
+      build: {
+        connection: input.connection ?? '',
+        jobName: input.jobName,
+        buildNumber: input.buildNumber ?? null,
+        result: 'SUCCESS',
+        commit: null,
+        pipelineCommit: null,
+        branch: null,
+      },
+      environment: null,
+      mappingSource: null,
+      needsConfig: false,
+      candidates: [],
+      targets: [],
+      siblings: [],
+      warnings: [],
+    }))
+    const { route } = createBed({ deploy: { facts } })
+    await invoke(route, 'POST', '/jenkins/api/deploy.facts', { connection: 'prod', jobName: 'ai-dx', buildNumber: 5713 })
+    expect(facts).toHaveBeenCalledWith(expect.objectContaining({ connection: 'prod', jobName: 'ai-dx', buildNumber: 5713 }))
+  })
+
   it('scope=session 传递 sessionId + includeSubagents，默认展示当前会话及直接 subagent', async () => {
     const { route, triggerRegistry } = createBed({ resolveWorkspaceId: async () => 'ws-1' })
     await invoke(route, 'POST', '/jenkins/api/triggered.list', { sessionId: 's-main', scope: 'session' })

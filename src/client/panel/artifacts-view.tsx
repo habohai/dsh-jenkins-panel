@@ -58,7 +58,12 @@ export function ArtifactsView({ connection, jobName, buildNumber, queued, sessio
     return <div className="jenkins_empty jenkins_loading">加载产物…</div>
   }
   if (artifacts.length === 0) {
-    return <div className="jenkins_empty">该构建无产物</div>
+    return (
+      <div className="jenkins_empty">
+        该构建没有归档文件（部署类流水线通常只推镜像、不 archiveArtifacts）。
+        本次构建的镜像与部署情况见上方「部署」。
+      </div>
+    )
   }
 
   return (

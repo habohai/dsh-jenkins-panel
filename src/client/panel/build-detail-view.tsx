@@ -29,11 +29,15 @@ import {
   deleteTriggered,
   fetchBuildStages,
   fetchBuildStatus,
+  confirmDeployHint,
+  fetchDeployFacts,
   fetchJobInfo,
   isNotFoundError,
   retryBuild,
   type BuildInfo,
   type BuildStage,
+  type DeployFacts,
+  type RolloutState,
 } from '../api.js'
 import { ArtifactsView } from './artifacts-view.js'
 import { BuildLogView } from './build-log-view.js'
@@ -262,6 +266,46 @@ export function buildTriggerLabel(info: BuildInfo | null): string | undefined {
   return causes.map((cause) => cause.shortDescription).find((label): label is string => label !== undefined && label !== '')
 }
 
+/** rollout 状态 → 面板文案（需求 §5 T2：生效/进行中/未生效/未知） */
+export function rolloutText(state: RolloutState): string {
+  switch (state) {
+    case 'complete':
+      return '生效'
+    case 'progressing':
+      return '进行中'
+    case 'failed':
+      return '未生效'
+    default:
+      return '未知'
+  }
+}
+
+/** rollout 状态 → CSS 修饰类 */
+export function rolloutClass(state: RolloutState): string {
+  switch (state) {
+    case 'complete':
+      return 'jenkins_deployOk'
+    case 'progressing':
+      return 'jenkins_deployRun'
+    case 'failed':
+      return 'jenkins_deployFail'
+    default:
+      return 'jenkins_deployUnknown'
+  }
+}
+
+/** 「当前线上是谁」结论文案（需求 §9.3） */
+export function currentText(isCurrent: boolean | null): string {
+  if (isCurrent === true) return '当前线上'
+  if (isCurrent === false) return '已被覆盖'
+  return '无法判定'
+}
+
+/** Deployment 显示名 `namespace/deployment` */
+export function deployTargetName(target: { namespace: string; deployment: string }): string {
+  return `${target.namespace}/${target.deployment}`
+}
+
 export interface GoneBuildInfo {
   jobName: string
   buildNumber?: number
@@ -322,6 +366,11 @@ export function GoneNotice({ info, onDelete, busy }: GoneNoticeProps) {
 export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDeleted, sessionTitleOf }: BuildDetailViewProps) {
   const { connection, jobName, buildNumber, displayName, recordId } = entry
   const [info, setInfo] = useState<BuildInfo | null>(null)
+  // 部署事实（可选能力）：未配置 deployTargets 时路由返回 configured=false，区块不渲染
+  const [deployFacts, setDeployFacts] = useState<DeployFacts | null>(null)
+  const [deployError, setDeployError] = useState<string | null>(null)
+  const [deployReload, setDeployReload] = useState(0)
+  const [deployConfirming, setDeployConfirming] = useState(false)
   /** Jenkins server clock - browser clock; live elapsed must not trust the browser clock. */
   const [clockOffset, setClockOffset] = useState(0)
   const [stages, setStages] = useState<BuildStage[]>([])
@@ -384,7 +433,7 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
     return () => {
       cancelled = true
     }
-  }, [connection, jobName, buildNumber, sessionId, queued, reload])
+  }, [connection, jobName, buildNumber, sessionId, queued, reload, deployReload])
 
   // 构建阶段：进入详情时拉一次；构建中随状态轮询一起刷新。Freestyle 无阶段 → 空数组（不渲染）。
   useEffect(() => {
@@ -403,7 +452,7 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
     return () => {
       cancelled = true
     }
-  }, [connection, jobName, buildNumber, sessionId, queued, reload])
+  }, [connection, jobName, buildNumber, sessionId, queued, reload, deployReload])
 
   useEffect(() => {
     if (!building || queued || buildNumber === undefined) return
@@ -527,6 +576,150 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
    * 子视图仍是 `[data-dsh-jenkins-panel-build-detail]` 这个纵向 flex 的直接子项，
    * 日志框（flex: 1）下探撑满的高度链不断。
    */
+  // 部署事实：构建开始后才查（queued 无 buildNumber）；失败只影响该区块
+  useEffect(() => {
+    if (queued) return
+    let cancelled = false
+    setDeployError(null)
+    fetchDeployFacts(
+      connection,
+      { jobName, ...(buildNumber !== undefined && buildNumber > 0 ? { buildNumber } : {}) },
+      { sessionId },
+    )
+      .then((facts) => {
+        if (!cancelled) setDeployFacts(facts)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setDeployError(err instanceof Error ? err.message : String(err))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [connection, jobName, buildNumber, sessionId, queued, reload, deployReload])
+
+  const confirmCandidate = async (candidate: DeployFacts['candidates'][number]) => {
+    if (sessionId === undefined) return
+    setDeployConfirming(true)
+    setDeployError(null)
+    try {
+      await confirmDeployHint(sessionId, {
+        connection,
+        jobName,
+        appName: (entry.params as Record<string, unknown> | undefined)?.['app_name'] as string | undefined ?? null,
+        imageRepo: candidate.imageRepo,
+        environment: deployFacts?.environment ?? null,
+        namespace: candidate.namespace,
+        deployments: candidate.deployments,
+        buildNumber: buildNumber ?? null,
+        tag: candidate.tag,
+      }, { sessionId })
+      setDeployReload((n) => n + 1)
+    } catch (err) {
+      setDeployError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDeployConfirming(false)
+    }
+  }
+
+  const deploySection = deployFacts !== null && (deployFacts.needsConfig || (deployFacts.configured && deployFacts.targets.length > 0) || deployFacts.warnings.length > 0) ? (
+    <div className="jenkins_deploy" data-dsh-jenkins-panel-deploy="">
+      <div className="jenkins_deployHead">
+        <span className="jenkins_deployTitle">部署</span>
+        {deployFacts.environment !== null && (
+          <span className="jenkins_deployMeta">环境 {deployFacts.environment}</span>
+        )}
+        {deployFacts.mappingSource !== null && (
+          <span className="jenkins_deployMeta">
+            映射 {deployFacts.mappingSource === 'session-confirmed' ? '会话确认' : deployFacts.mappingSource === 'session-log' ? '日志自动识别' : '全局配置'}
+          </span>
+        )}
+        {deployFacts.build?.commit !== null && deployFacts.build?.commit !== undefined && (
+          <span className="jenkins_deployMeta">本次构建 {deployFacts.build.commit}</span>
+        )}
+      </div>
+      {deployFacts.targets.map((target) => (
+        <div className="jenkins_deployRow" key={`${target.namespace}/${target.deployment}`}>
+          <div className="jenkins_deployTop">
+            <span className="jenkins_deployName">{deployTargetName(target)}</span>
+            <span className={`jenkins_deployBadge ${rolloutClass(target.rollout.state)}`}>
+              {rolloutText(target.rollout.state)}
+            </span>
+            <span className="jenkins_deployCurrent" title="本次构建的 commit 是否就是当前运行镜像的 commit">
+              {currentText(target.isCurrent)}
+            </span>
+          </div>
+          <div className="jenkins_deployImage" title={target.image}>
+            <code>{target.image === '' ? '未知镜像' : target.image}</code>
+          </div>
+          <div className="jenkins_deployMeta">
+            <span>
+              rollout {target.rollout.availableReplicas}/{target.rollout.replicas}
+            </span>
+            <span>Pod {target.pods.running}/{target.pods.total}</span>
+            {target.pods.restarts > 0 && <span className="jenkins_deployWarn">重启 {target.pods.restarts}</span>}
+            {target.pods.worst !== null && target.pods.worst.phase !== 'Running' && (
+              <span className="jenkins_deployWarn">{target.pods.worst.name}：{target.pods.worst.phase}</span>
+            )}
+            {target.deployedAt !== null && <span>{formatTime(Date.parse(target.deployedAt))}</span>}
+          </div>
+        </div>
+      ))}
+      {deployFacts.needsConfig && (
+        <div className="jenkins_deployMeta" data-dsh-jenkins-panel-deploy-candidates="">
+          <span className="jenkins_originKey">需确认映射</span>
+          {deployFacts.candidates.map((candidate) => (
+            <div key={candidate.imageRepo} className="jenkins_deployRow">
+              <div className="jenkins_deployTop">
+                <span className="jenkins_deployName" title={candidate.imageRepo}>{candidate.imageRepo}</span>
+                <button
+                  type="button"
+                  className="jenkins_pillBtn"
+                  disabled={deployConfirming || sessionId === undefined}
+                  onClick={() => void confirmCandidate(candidate)}
+                >
+                  使用此映射
+                </button>
+              </div>
+              <div className="jenkins_deployMeta">
+                {candidate.tag !== null && <span>tag {candidate.tag}</span>}
+                {candidate.namespace !== null && <span>ns {candidate.namespace}</span>}
+                {candidate.deployments.length > 0 && <span>{candidate.deployments.length} 个服务</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {deployFacts.siblings.length > 0 && (
+        <div className="jenkins_deployMeta" data-dsh-jenkins-panel-deploy-siblings="">
+          <span className="jenkins_originKey">同仓库其它服务</span>
+          {deployFacts.siblings.map((sibling) => (
+            <span key={`${sibling.namespace}/${sibling.deployment}`} title={sibling.image}>
+              {sibling.deployment}@{sibling.tag === '' ? '未知' : sibling.tag}
+            </span>
+          ))}
+        </div>
+      )}
+      {deployFacts.ancestry !== undefined && (
+        <div className="jenkins_deployMeta">
+          <span>
+            {deployFacts.ancestry.isAncestor === true
+              ? `${deployFacts.ancestry.branch} 的祖先`
+              : deployFacts.ancestry.isAncestor === false
+                ? `不是 ${deployFacts.ancestry.branch} 的祖先`
+                : 'ancestry 无法判定'}
+          </span>
+        </div>
+      )}
+      {deployFacts.warnings.length > 0 && (
+        <ul className="jenkins_deployWarnings">
+          {deployFacts.warnings.map((warning) => (
+            <li key={warning}>{warning}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  ) : null
+
   const openTab = (key: BuildSubTab) => {
     setTab(key)
     setVisited((prev) => (prev.has(key) ? prev : new Set(prev).add(key)))
@@ -721,14 +914,28 @@ export function BuildDetailView({ entry, sessionId, visible, onBack, onRecordDel
       )}
       {pane(
         'artifacts',
-        <ArtifactsView
-          connection={connection}
-          jobName={jobName}
-          buildNumber={buildNumber}
-          queued={queued}
-          sessionId={sessionId}
-          errorNotice={goneNoticeNode}
-        />,
+        <div data-dsh-jenkins-panel-artifacts-pane="">
+          {/* 产物 = 本次构建的镜像/部署 + Jenkins 归档文件：部署类流水线不归档文件，
+              只推镜像，所以部署区放在产物页而不是单独一页（用户反馈：部署有、产物空） */}
+          {deploySection}
+          {deployError !== null && (
+            <div className="jenkins_deploy" data-dsh-jenkins-panel-deploy-error="">
+              <div className="jenkins_deployTitle">部署</div>
+              <div className="jenkins_tnodeError">{deployError}</div>
+            </div>
+          )}
+          {deployFacts === null && deployError === null && (
+            <div className="jenkins_empty jenkins_loading">加载部署信息…</div>
+          )}
+          <ArtifactsView
+            connection={connection}
+            jobName={jobName}
+            buildNumber={buildNumber}
+            queued={queued}
+            sessionId={sessionId}
+            errorNotice={goneNoticeNode}
+          />
+        </div>,
       )}
       {pane(
         'workspace',
