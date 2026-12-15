@@ -615,15 +615,31 @@ export class JenkinsClient {
   async getWorkspaceInfo(jobName: string): Promise<WorkspaceInfo> {
     const job = await this.getJobInfo(jobName)
     let workspacePath: string | undefined
+    let workspaceNode: string | undefined
     try {
       await this.http.get(`${this.jobPath(jobName)}/ws`)
       workspacePath = `${this.url}${this.jobPath(jobName)}/ws`
     } catch {
-      workspacePath = undefined // 探测失败视为无工作空间（不抛错：只读语义）
+      // Pipeline/Kubernetes 临时 agent：控制器没有 /ws，但最近构建日志里有
+      // `Running on <pod> in /home/jenkins/agent/workspace/<job>` 与 `WORKSPACE=...`
+      try {
+        const log = await this.get<string>(`${this.jobPath(jobName)}/lastBuild/consoleText`, undefined, `workspaceProbe:${jobName}`)
+        const run = /Running on (\S+) in (\/\S+)/.exec(log)
+        if (run !== null) {
+          workspaceNode = run[1]
+          workspacePath = run[2]
+        } else {
+          const env = /(?:^|\n)WORKSPACE=(\/\S+)/.exec(log)
+          if (env !== null) workspacePath = env[1]
+        }
+      } catch {
+        workspacePath = undefined // 日志也不可用：视为无工作空间（不抛错：只读语义）
+      }
     }
     return {
       jobName,
       workspacePath,
+      ...(workspaceNode === undefined ? {} : { workspaceNode }),
       lastBuildTime: job.lastBuild?.timestamp != null ? new Date(job.lastBuild.timestamp).toISOString() : undefined,
       lastBuildNumber: job.lastBuild?.number,
       lastBuildResult: job.lastBuild?.result,

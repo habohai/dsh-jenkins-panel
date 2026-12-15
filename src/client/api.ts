@@ -165,6 +165,7 @@ export interface Artifact {
 export interface WorkspaceInfo {
   jobName: string
   workspacePath?: string
+  workspaceNode?: string
   lastBuildTime?: string
   lastBuildNumber?: number
   lastBuildResult?: string
