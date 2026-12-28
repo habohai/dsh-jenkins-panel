@@ -34,6 +34,9 @@ export const name = 'dsh-jenkins-panel'
  * sidebarRight / sidebarRightTabs / uiConversation 由官方插件 provide，不 require 也可达，
  * 故不在模块清单里生效；本数组只声明服务守卫。
  */
+// dsh 0.3 只认点号关联服务名；0.4.0-rc.1 的 Cordis 会把 `remote.credentials` 规范化成
+// `remote:credentials`（P19 过渡兼容层，尚无告警）。为同时支持 0.3/0.4 暂保留点号写法，
+// 等放弃 0.3 后再迁移（0.4 后续破坏性版本会移除该兼容层）。
 export const inject = ['slots', 'sessions', 'uiConversation', 'sidebarRight', 'sidebarRightTabs', 'remote', 'remote.credentials']
 
 export function apply(ctx: ClientContext): void {
