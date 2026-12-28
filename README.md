@@ -23,7 +23,7 @@
 - **连接与凭据**：多 Jenkins 连接管理走 dsh 官方设置页分区；每连接 Token 存 dsh 凭据服务（credential-ref），明文不落配置。
 - **通知配置**：插件页可开关总通知、成功/失败/取消/开始，配置开始阈值与 debounce；离线通知按指数退避重试。
 - **插件页配置**：在 dsh 插件管理页可直接查看并配置本插件（`plugins.bundle.config` / `plugins.row.config` 槽位）——连接管理、默认连接、失败自动分析开关，与设置页卡片同源同款；配置持久化到 profile patch（经宿主 ConfigEditor 校验/持久化）。
-- **dsh 0.3**：插件用 `engines.dsh: ^0.3.0-rc.1` 声明兼容范围，peerDependencies 同步 0.3 系列；构建产物与 0.3 的客户端模块系统兼容。
+- **dsh 0.3 / 0.4**：插件用 `engines.dsh: ^0.3.0-rc.1 || ^0.4.0-rc.1` 声明兼容范围，peer 同步 0.3/0.4 系列；已分别在 0.3.0-rc.1 和 0.4.0-rc.1 类型下通过 typecheck / test / build。0.4 的 LLM 自定义消息来源声明已迁移到 `@deepseek-ai/dsh-llm/types`。
 
 ## 部署事实（可选，v3）
 
@@ -75,7 +75,7 @@ deployment.apps/kubeflow-dashboard configured        ← 服务清单直接来�
 
 ## 安装
 
-前置：dsh **0.3.0-rc.1+**（web/desktop profile）。插件通过 `engines.dsh: ^0.3.0-rc.1` 声明兼容范围，peer 同步为 0.3 系列。安装/升级时请显式指定版本（`@next`），勿依赖 `latest` 标签（当前异常，停在 0.0.1-rc.1）。
+前置：dsh **0.3.0-rc.1 ~ 0.4.x**（web/desktop profile）。插件通过 `engines.dsh: ^0.3.0-rc.1 || ^0.4.0-rc.1` 声明兼容范围，peer 同步为 0.3/0.4 系列。安装/升级时请显式指定版本（例如 `@0.4.0-rc.1`），勿依赖 `latest` 标签（当前可能滞后）。
 
 ```sh
 # npm 发布版（推荐，构建产物随包分发）

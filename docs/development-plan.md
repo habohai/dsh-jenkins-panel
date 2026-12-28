@@ -3,6 +3,16 @@
 > 基线：`0.2.0-rc.1`，当前 `main` 已包含右侧栏面板、触发记录、失败分析与构建完成通知。
 > 本文记录“已实现 / 待实现 / 明确不做”，避免重复讨论和误实现。
 
+## dsh 0.4.0-rc.1 适配
+
+- 验证目标：0.4.0-rc.1（当前桌面运行版本 0.3.0-rc.5 仍保持兼容）。
+- `engines.dsh` 扩为 `^0.3.0-rc.1 || ^0.4.0-rc.1`；peerDependencies 同步双系列；devDependencies 换成 0.4.0-rc.1 类型、cordis 4.3.0、schemastery 3.21.0（pnpm overrides 同步）。
+- 对照 upgrade-guide（v0.3.0-rc.1 → v0.4.0-rc.1）：
+  - `v0.4.0-alpha.3/llm-type-map-declarations`：`declare module '@deepseek-ai/dsh-llm'` 迁到 `@deepseek-ai/dsh-llm/types`（修复 3 个 MessageSource 类型错误；运行时无变化）。
+  - `v0.4.0-alpha.1/cordis-associate-colon`：0.4 将关联服务键点号规范化为冒号，0.3 只认点号；`inject` 暂保留 `remote.credentials`，等放弃 0.3 后再迁移。
+  - 其余影响面（agent 工厂、subagent outputSchema、tool registry selector、session/workspace API）本插件未使用，已核对无需改动。
+- 验证：0.4.0-rc.1 类型下 typecheck / test 602 / build / lint 通过；0.3.0-rc.1 类型下 typecheck / test 602 / build 也通过（临时 worktree）。当前 0.3.0-rc.5 插件重载后启用。
+
 ## dsh 0.3.0-rc.1 适配
 
 - 运行版本 0.3.0-rc.1；插件 `engines.dsh` 声明 `^0.3.0-rc.1`（此前无 engines，依赖 peer `^0.2.0-rc.2`，被 0.3 拒绝加载）。

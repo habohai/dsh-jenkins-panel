@@ -19,14 +19,17 @@
  * - 分析任务书显式只读（禁 trigger/retry/cancel/delete），防止分析轮反过来触发构建成环。
  */
 import { createUserMessage, type ContentBlock, type ContextFormed, type MessageSourceMap, type UserMessage } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm/types'
 
 /**
  * 0.2.0 起 `MessageSourceMap` 不再提供共享的 `plugin` kind（官方注释：there is no
  * shared catch-all `plugin` kind）——每个生产者在自己的模块里以 augmentation 声明
  * 私有 kind（dsh-agent 的 'model-selection'、dsh-tools 的 'tool-registry' 同款形态：
  * `{ kind: '<name>' } & ContextFormed`）。本插件的私有 kind 即 'jenkins-panel'。
+ * dsh 0.4 起 augmentation 必须挂在 `@deepseek-ai/dsh-llm/types`（见 upgrade-guide
+ * v0.4.0-alpha.3/llm-type-map-declarations），根入口声明会被忽略。
  */
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'jenkins-panel': { kind: 'jenkins-panel' } & ContextFormed
   }
